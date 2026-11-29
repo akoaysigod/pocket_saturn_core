@@ -88,6 +88,11 @@ void w_r_out(int n, uint8_t o, uint8_t dcr, uint32_t t);   // R port n latch / d
 void w_oreg(int i, uint8_t v, uint32_t t);
 void w_sr(uint8_t v, uint32_t t);
 void w_sfclr(uint32_t t);
+int w_ib_room(void);                          // the world can take an INTBACK status block's outputs (w_ib_out)
+void w_ib_out(const uint8_t* oreg, uint8_t sr, uint16_t lo, uint16_t hi, uint32_t t);
+                                              // ... OREG0-15 (OREG RAM words 16-31), SR, then the D pins lo and hi
+                                              // (the MIRQ_N pulse), all written by the edge t (MCU_IB_FAST:
+                                              // ib_status_fast)
 uint8_t w_rtc_init(int i);                    // RTC_INIT[i] (SMPC.sv's capture of EXT_RTC)
 void w_sync(uint32_t t);                      // the program accesses the world at CE edge t: its inputs up to t are known
 void w_fail(uint32_t pc);
@@ -195,6 +200,12 @@ uint32_t idle_head(int i, int h, uint32_t vt, uint32_t k0, uint32_t k1);
 	vt += idle_head((i), (h), vt, (uint32_t)A | (uint32_t)B << 4 | (uint32_t)X << 8 | (uint32_t)Y << 12 | (uint32_t)W << 16 | \
 	                (uint32_t)SPX << 20 | (uint32_t)SPY << 24 | (uint32_t)CA << 28 | (uint32_t)ST << 29, SP); \
 	if (m.waiting) { MCU_SETPC(pc_); MCU_STOP_AT(label); } } while (0)
+
+// fast build: INTBACK's status block (gen_mcu.py IB_LISTING) in the runtime (smpc_rt.c); MCU_NO_IB_FAST: translated
+#if !defined(MCU_FAITHFUL) && !defined(RT_EDGE) && !defined(MCU_NO_IB_FAST)
+#define MCU_IB_FAST
+#endif
+int ib_status_fast(void* ret_24c);            // 1: done, the program goes on at 0144 (m: its state there)
 
 // benches: a hook at every block start of the fast build
 #ifdef MCU_LEADHOOK

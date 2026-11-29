@@ -167,12 +167,39 @@ IDLE = {0x265: (0x26D, 'IDLE_VBL'), 0x275: (0x27B, 'IDLE_VBL'), 0x27E: (0x285, '
 TCMP_LISTING = ['LAMD ERAM0', 'ALEMD TWCU/TRCU', 'BR 02BF', 'BR 02B9', 'ANEMD TWCU/TRCU', 'BR 028D', 'LAMD ERAM1',
                 'ALEMD TWCL/TRCL', 'BR 028D', 'BR 02B9']
 IDLE_ID = {pc: i for i, pc in enumerate(sorted(IDLE))}
+# INTBACK's status block, 0201 to the BRL 0144 at 0246 with the calls 05FD and 0644: straight code (IE is 0, no wait),
+# 892-940 CE from 0201. The fast build hands it to the runtime (smpc_rt.c ib_status_fast, MCU_IB_FAST), which does
+# what these instructions do with the times they do it at and goes on at 0144; it relies on this exact listing.
+IB_LISTING = {
+    0x201: ['LAMD ERAM5', 'LMAIY', 'LMIIY 0', 'XSPXY', 'LXI C', 'LYI F', 'LAMXY', 'LMAIY', 'XSPXY', 'DY', 'YNEI 1',
+            'BR 0208', 'XSPXY', 'LXI 3', 'CALL 05FD', 'LMIIY 0', 'LAR R5(AREA)', 'LMAIY', 'LMID 7,MR2',
+            'TDD D8(SSHRES_N)', 'BR 021B', 'REMD 0,MR2', 'TDD D10(DOTSEL)', 'BR 021F', 'REMD 2,MR2', 'LMID F,MR3',
+            'TDD D4(SNDRES_N)', 'BR 0225', 'REMD 0,MR3', 'TDD D7(MSHNMI_N)', 'BR 0229', 'REMD 3,MR3', 'LAMR MR2', 'LMAIY',
+            'LAMR MR3', 'LMAIY', 'LAR R7(CDRES)', 'LMAIY', 'LAR R6', 'LMAIY', 'XSPXY', 'LXI 6', 'LYI 8', 'LWI 2', 'LAMXY',
+            'LWI 3', 'LMAIY', 'XSPXY', 'IY', 'BR 0234', 'LMID F,MRF', 'LAI 1', 'LBI F', 'P F', 'ALEI 7', 'BR 0249',
+            'LAI 6', 'CALL 060C', 'ALEI 1', 'BRL 0144', 'BR 024D', 'LAI 4', 'CALL 0644', 'BR 0246'],
+    0x5FD: ['LMID 3,MR2', 'TDD D1', 'BR 0603', 'REMD 0,MR2', 'TDD D2', 'BR 0607', 'REMD 1,MR2', 'LYI 0', 'LMIIY 0',
+            'LAMR MR2', 'LMAIY', 'RTN'],
+    0x644: ['ORMD STK00', 'LMAD MRE', 'ORMD MRB', 'LMAD SR.H', 'LAMR MRF', 'LMAD SR.L', 'LMID 0,STK00', 'REDD D0(MIRQ_N)',
+            'SEDD D0(MIRQ_N)', 'BR 0654', 'RTN'],
+    0x144: ['LMID 0,SFCLR', 'RTNI'],
+}
 DELAY = (0x0D6, 0x0EC)
 # the routine as the closed form below assumes it (MR1 = MR0 = A, B = 0; three nested count-downs of 16 / 11 / 11)
 DELAY_LISTING = ['LMID A,MR1', 'LMID A,MR0', 'LBI 0', 'LAI F', 'AI F', 'BR 00DC', 'LAB', 'AI F', 'LBA', 'BR 00DB',
                  'LAMR MR0', 'AI F', 'LMAD MR0', 'BR 00DB', 'LAMR MR1', 'AI F', 'LMAD MR1', 'BR 00DB', 'RTN']
 
 def check_fast():
+    # INTBACK's status block: exactly the listing above, entered from 01F9 (BRL 0201) only: the other static entry is
+    # 0200's fall-through, but 0200 (BR 024D) follows 01FF (BR 0246), which leaves ST = 1 when it does not branch
+    for a, want in IB_LISTING.items():
+        pcs = []; pc = a
+        while len(pcs) < len(want):
+            pcs.append(pc); pc += length(rom[pc])
+        assert [dis(p) for p in pcs] == want, [dis(p) for p in pcs]
+    assert sorted(p for p in code if any((t & 0x3FFF) == 0x201 for t in targets(p))) == [0x1F9, 0x200]
+    assert dis(0x1FF) == 'BR 0246' and dis(0x200) == 'BR 024D' and \
+        [p for p in code if any((t & 0x3FFF) == 0x200 for t in targets(p))] == [0x1FF]
     # the delay routine: exactly the listing above, and entered only at its start
     pcs = []; pc = DELAY[0]
     while pc <= DELAY[1]:
@@ -519,6 +546,13 @@ else:
         if pc in LEAD and BLOCK_D.get(pc, 0) > 0:
             def hook(pc=pc): emit('  MCU_YIELD(%s, 0x%03X, %d);' % (lab(pc) + ('_body' if pc in IDLE else ''), pc, BLOCK_D[pc]))
             nyield += 1
+        if pc == 0x201:
+            # INTBACK's status block in the runtime (IB_LISTING), after the block's own yield check (0201's inputs known)
+            def hook(h=hook):
+                h()
+                emit('#ifdef MCU_IB_FAST')
+                emit('  MCU_SAVE; if (ib_status_fast(&&%s)) { MCU_LOAD; goto %s; }' % (lab(0x24C), lab(0x144)))
+                emit('#endif')
         gen_instr(pc, hook)
     print('fast build: %d leaders, %d yield checks, longest block D %d CE' % (len(LEAD), nyield, max(BLOCK_D.values())), file=sys.stderr)
     MAX_D = max(BLOCK_D.values())

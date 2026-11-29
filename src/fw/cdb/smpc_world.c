@@ -80,6 +80,51 @@ static void rtc_default(void)
 	for (int i = 1; i < 15; i++) rtc_nib[i] = d[i];
 }
 
+// Outputs ahead of the present: the runtime's INTBACK status block (smpc_rt.c ib_status_fast) hands over a block's
+// outputs at once (w_ib_out): OREG0-15, SR and the MIRQ_N pulse, all written by the pulse's end edge, which is usually
+// still to come. They wait here, in order, and go out together when `now` reaches that edge (refresh): the OREG bytes
+// and SR up to ~0.2 ms after the MCU wrote them, the MIRQ_N pulse 1 us late. An output from the translated code with
+// an edge beyond `now` waits the same way (w_out), and an output that comes while some wait joins them. (The SF clear
+// and the R ports never meet waiting outputs: the block ends before 0144, and the translated code writes nothing
+// beyond `now`.) An entry: {kind (0 OREG {index, byte}, 1 SR, 2 D pins), value}; an OREG write that follows one to the
+// same OREG replaces it (the byte with both nibbles).
+enum { NQ = 24, NIB = 19 };      // a block: 16 OREG bytes, SR, 2 D pin writes
+static uint32_t q_x[NQ], q_rel;  // the waiting outputs, oldest first; the edge they go out at
+static uint8_t q_n;
+static void dpin_out(void);
+static void __attribute__((noinline)) q_emit(uint32_t x)
+{
+	switch (x >> 24) {
+	case 0: S_OREG = x & 0x1FFF; break;
+	case 1: S_SR = x & 0xFF; break;
+	default: d_pins = (uint16_t)x; dpin_out(); break;
+	}
+}
+static void __attribute__((noinline)) q_flush(void)
+{
+	if (wt_lt(now, q_rel)) return;
+	for (unsigned i = 0; i < q_n; i++) { uint32_t x = q_x[i]; if (x >> 24) q_emit(x); else S_OREG = x; }
+	q_n = 0;
+}
+static void __attribute__((noinline)) w_out(uint32_t x, uint32_t t)
+{
+	if (!q_n && !wt_lt(now, t)) { q_emit(x); return; }
+	q_rel = t;                   // (the program's outputs come in edge order)
+	if (q_n && !(x >> 24) && (x >> 8) == (q_x[q_n - 1] >> 8)) q_x[q_n - 1] = x;
+	else if (q_n < NQ) q_x[q_n++] = x;
+	else { q_rel = now; q_flush(); q_emit(x); }   // (never: only a block's outputs wait, and the program waits at
+	                                              // 0144 until they are out) all out now, in order
+}
+int w_ib_room(void) { return q_n <= NQ - NIB; }
+void w_ib_out(const uint8_t* oreg, uint8_t sr, uint16_t lo, uint16_t hi, uint32_t t)
+{
+	uint32_t* q = q_x + q_n;
+	for (unsigned i = 0; i < 16; i++) q[i] = (16 + i) << 8 | oreg[i];   // (OREG i: OREG RAM word 16 + i, the SH-2's A[5:1])
+	q[16] = 1u << 24 | sr; q[17] = 2u << 24 | lo; q[18] = 2u << 24 | hi;
+	q_n += NIB; q_rel = t;
+	q_flush();
+}
+
 // read the events, then the time (an event's edge is then <= now)
 static uint32_t last_ev;         // S_EVT as last taken in
 static void refresh(void)
@@ -93,6 +138,7 @@ static void refresh(void)
 	now += (t24 - now24) & 0xFFFFFF;
 	now24 = t24;
 	mcu_lim = now;
+	if (q_n) q_flush();
 	// VBLANK: a change flips IRQV_N (the stamp is taken in when the change is first seen: the polls are less than 4 ms
 	// apart, and VBLANK changes are 2.5 ms or more apart)
 	uint8_t vv = (ev >> 14) & 1;
@@ -131,6 +177,7 @@ void smpc_init(void)
 	vbl_n = 1; vbl_e[0] = 0; vbl_v[0] = 1; vbl_seen_v = 1;   // SMPC_FW after RST_N: IRQV_N 1 (from edge 0)
 	com_n = 0; com_cnt = 0; cv_n = 0; com_v0 = 0;
 	irw_on = 0;
+	q_n = 0;
 	d_pins = 0xFFFF; cdres = 0;
 	for (int i = 0; i < 8; i++) { r_o[i] = 0; r_dcr[i] = 0; }
 	rtc_default();
@@ -213,6 +260,8 @@ static void poll_run(void)
 	if (m.halted) due = now + (1u << 22);
 	else if (!(m.waiting && changed) && wt_lt(now, m.wake_at))
 		due = (m.wake_at - now < (1u << 22)) ? m.wake_at : now + (1u << 22);
+	// outputs waiting for their edge (w_out)
+	if (q_n && wt_lt(q_rel, due)) due = q_rel;
 	due24 = due & 0xFFFFFF;
 	in_poll = false;
 	if (cd_running && !cdres) {
@@ -265,7 +314,7 @@ void w_ireg_watch(uint8_t v) { irw_on = 1; irw_v = v; }
 uint8_t w_rtc_init(int i) { return rtc_nib[i & 15]; }
 
 static void dpin_out(void) { S_DPIN = ((uint32_t)cdres << 8) | (((d_pins >> 4) & 0x7F) << 1) | (d_pins & 1); }
-void w_d_out(uint16_t pins, uint32_t t) { (void)t; d_pins = pins; dpin_out(); }
+void w_d_out(uint16_t pins, uint32_t t) { w_out(2u << 24 | pins, t); }
 void w_r_out(int n, uint8_t o, uint8_t dcr, uint32_t t)
 {
 	(void)t;
@@ -283,7 +332,7 @@ void w_r_out(int n, uint8_t o, uint8_t dcr, uint32_t t)
 	default: break;
 	}
 }
-void w_oreg(int i, uint8_t v, uint32_t t) { (void)t; S_OREG = ((uint32_t)(i & 31) << 8) | v; }
-void w_sr(uint8_t v, uint32_t t) { (void)t; S_SR = v; }
+void w_oreg(int i, uint8_t v, uint32_t t) { w_out(((uint32_t)(i & 31) << 8) | v, t); }
+void w_sr(uint8_t v, uint32_t t) { w_out(1u << 24 | v, t); }
 void w_sfclr(uint32_t t) { (void)t; S_SFCLR = 1; }
 void w_fail(uint32_t pc) { (void)pc; }
