@@ -12,7 +12,7 @@ uint8_t stk[64];
 periph_t P;
 uint32_t mcu_lim;
 
-void mcu_push(unsigned sp, unsigned st, unsigned ca, unsigned pc, void* label)
+__attribute__((noinline)) void mcu_push(unsigned sp, unsigned st, unsigned ca, unsigned pc, void* label)
 {
 	unsigned e = sp & 0x3C;
 	stk[e] = (uint8_t)((st << 3) | ((pc >> 11) & 7)); stk[e + 1] = (pc >> 7) & 15;
@@ -646,6 +646,120 @@ uint32_t idle_head(int i, int h, uint32_t vt, uint32_t k0, uint32_t k1)
 	idle_dbg(i, vt, per, next_ev(), he, lim, skip, wait);
 #endif
 	return skip;
+}
+#endif
+
+#ifdef MCU_IB_FAST
+// ---- fast build: INTBACK's status block (gen_mcu.py IB_LISTING: 0201 to the BRL 0144 at 0246, with the calls 05FD
+// and 0644), done here in one go instead of instruction by instruction. The block is straight code with IE = 0: no
+// interrupt, no wait, no mapped register, so its effects and their edges follow from the state at 0201 alone. It reads
+// D pins and R ports the program drives itself (and R5, the area), IREG1 at its edge, and RAM; it writes OREG0-15 (the
+// status), SR, the MIRQ_N pulse, MR2 / MR3 / MRE / MRF, STK00 and the stack entry of its calls. At the real MCU's pace
+// it takes 892 CE (+ 8 for each of the six pin tests that finds 0); the translated code takes ~2.6 times that in CPU
+// time, so the status (and the interrupt the host waits for) would come ~0.5 ms late, past what some games wait
+// (Sega Ages Vol. 1 retries after ~0.53 ms). Here it costs a few tens of microseconds. The outputs go to the world
+// at once (smpc_world.c w_ib_out): the 16 OREG bytes and SR as they stand at the block's end, then the MIRQ_N pulse,
+// all at the edge of the pulse's end (each OREG / SR write's own edge is before it: at most ~0.2 ms before), which is
+// usually ahead of the present: the world holds them until it comes, so nothing reaches the pins early. (The OREG and
+// SR values between their two nibble writes, 4 to 12 CE each at the MCU's pace, are not shown.) Returns 0 (the
+// translated code does the block) unless the state is the one the block's analysis assumes: W:X:Y at OREG0 (3:2:0),
+// the stack entry of its calls clear of STK00 and the RTC (3C0-3CF), IREG1 asking for the status only (PEN = 0), and
+// room for the outputs in the world's queue.
+// Benches (MCU_FASTCHECK): the outputs go one by one instead, each at its MCU edge, as the translated code makes them
+// (the replay bench checks each against the faithful MCU's); then the values handed to w_ib_out are checked against
+// what those outputs left (ib_bad).
+#ifdef MCU_FASTCHECK
+uint8_t ib_ahead;                                 // (benches: the outputs and the IREG1 read below are ahead of now)
+uint32_t ib_done, ib_pins[64], ib_bad;            // (benches: blocks done here, by the pin tests' results; mismatches)
+#endif
+int ib_status_fast(void* ret_24c)
+{
+	unsigned e = m.SP & 0x3C;
+	if (m.W != 3 || m.X != 2 || m.Y != 0 || e < 0x10 || !w_ib_room()) return 0;
+	uint32_t v = m.vt;
+#ifdef MCU_FASTCHECK
+	ib_ahead = 1;
+#endif
+	// the pin tests (io_rd_d: D_I is 1 on these pins but D2; the outputs read back): each 0 costs a REMD, 8 CE
+	uint16_t dm = dd(), pin = (uint16_t)((0xFFFB & ~dm) | (P.D_O & dm));
+	uint8_t mr2a = 3, mr2 = 7, mr3 = 15;
+	unsigned d = 0, d0;
+	if (!(pin & 0x002)) { mr2a &= ~1; d += 8; }   // 05FF TDD D1
+	if (!(pin & 0x004)) { mr2a &= ~2; d += 8; }   // 0603 TDD D2
+	d0 = d;
+	if (!(pin & 0x100)) { mr2 &= ~1; d += 8; }    // 0217 TDD D8
+	if (!(pin & 0x400)) { mr2 &= ~4; d += 8; }    // 021B TDD D10
+	if (!(pin & 0x010)) { mr3 &= ~1; d += 8; }    // 0221 TDD D4
+	if (!(pin & 0x080)) { mr3 &= ~8; d += 8; }    // 0225 TDD D7
+	uint8_t i1 = w_ireg(1, v + 782 + d);          // 023F P F (FF1): IREG1 at the CYC[1] edge of its second state
+	if ((i1 & 15) > 7) {                          // 0240 ALEI 7: peripheral data too (0242 CALL 060C)
+#ifdef MCU_FASTCHECK
+		ib_ahead = 0;
+#endif
+		return 0;
+	}
+	// OREG0-15 (OREG i: nibbles 320 + 2i high, 321 + 2i low):
+	//   OREG0      ERAM5 (bit 3 reads 1), 0                         0201-0204
+	//   OREG1-7    the RTC, 3CF down to 3C2                         loop 0208-020D, 24 CE a pass
+	//   OREG8-11   0, D1 / D2; 0, R5; D8 / D10, D4 / D7; R7, R6      05FD-060A, 0212-0230
+	//   OREG12-15  SMEM, ERAM8-F                                    loop 0234-023A, 28 CE a pass
+#ifdef MCU_FASTCHECK
+	uint8_t ob[16];
+#else
+	uint8_t* ob = oreg_shadow + 16;               // (the runtime's copy of OREG0-15, OREG RAM words 16-31: their
+	                                              // values from here on)
+#endif
+	ob[0] = (uint8_t)((mre[21] | 8) << 4);
+	for (int i = 1; i < 8; i++) ob[i] = (uint8_t)(stk[17 - 2 * i] << 4 | stk[16 - 2 * i]);
+	ob[8] = mr2a;
+	ob[9] = (uint8_t)(((w_area() & ~P.DCR[5]) | (P.R_O[5] & P.DCR[5])) & 15);
+	ob[10] = (uint8_t)(mr2 << 4 | mr3);
+	ob[11] = (uint8_t)((P.R_O[7] & P.DCR[7] & 15) << 4 | (((2 & ~P.DCR[6]) | (P.R_O[6] & P.DCR[6])) & 15));
+	for (int i = 0; i < 4; i++) ob[12 + i] = (uint8_t)(mre[24 + 2 * i] << 4 | mre[25 + 2 * i]);
+	// 023B-024A, 0644-0654: MRF = F; SR = {4 | STK00 | MRB, MRF}, MRE = 4 | STK00, STK00 = 0; the MIRQ_N pulse (D0 low,
+	// then high)
+	uint8_t a = (uint8_t)(4 | stk[0]), sr = (uint8_t)((a | mre[11]) << 4 | 15);
+	uint16_t nd = (uint16_t)~dd(), lo = (uint16_t)((P.D_O & ~1u) | nd), hi = (uint16_t)(P.D_O | 1u | nd);
+#ifdef MCU_FASTCHECK
+	{
+		// the outputs one by one, nibble by nibble, with the CE edge of each write after 0201 (the pin tests add d0 to
+		// OREG8-9 and d to OREG10-15)
+		static const uint16_t at[32] = { 12, 16, 36, 60, 84, 108, 132, 156, 180, 204, 228, 252, 276, 300, 324, 348,
+		                                 412, 420, 436, 444, 500, 508, 516, 524, 552, 580, 608, 636, 664, 692, 720, 748 };
+		uint8_t nib[32];
+		nib[0] = mre[21] | 8; nib[1] = 0;
+		for (int i = 0; i < 14; i++) nib[2 + i] = stk[15 - i];
+		nib[16] = 0; nib[17] = mr2a; nib[18] = 0;
+		nib[19] = (uint8_t)(((w_area() & ~P.DCR[5]) | (P.R_O[5] & P.DCR[5])) & 15);
+		nib[20] = mr2; nib[21] = mr3;
+		nib[22] = (uint8_t)(P.R_O[7] & P.DCR[7] & 15);
+		nib[23] = (uint8_t)(((2 & ~P.DCR[6]) | (P.R_O[6] & P.DCR[6])) & 15);
+		for (int j = 0; j < 8; j++) nib[24 + j] = mre[24 + j];
+		for (int k = 0; k < 32; k++) oreg_wr(0x320 + k, nib[k], v + at[k] + (k < 16 ? 0 : k < 20 ? d0 : d));
+		sreg_wr(0x360, a | mre[11], v + 836 + d);
+		sreg_wr(0x361, 15, v + 848 + d);
+		io_wr_d(0, 0, v + 860 + d);
+		uint16_t lo1 = (uint16_t)(P.D_O | ~dd());
+		io_wr_d(0, 1, v + 864 + d);
+		for (int i = 0; i < 16; i++) if (ob[i] != oreg_shadow[16 + i]) ib_bad++;
+		if (sr != sr_shadow || lo != lo1 || hi != (uint16_t)(P.D_O | ~dd())) ib_bad++;
+	}
+#else
+	sr_shadow = sr;
+	P.D_O |= 1;
+	w_ib_out(ob, sr, lo, hi, v + 864 + d);
+#endif
+	mre[2] = mr2; mre[3] = mr3; mre[14] = a; mre[15] = 15;
+	stk[0] = 0;
+	// the calls' stack entry (the second, 024A CALL 0644, overwrote the first's) and the registers at 0144
+	mcu_push(m.SP, 1, m.CA, 0x24C, ret_24c);
+	m.A = 15; m.B = (uint8_t)(i1 >> 4); m.X = 6; m.Y = 0; m.sx = 3; m.sy = 0; m.ST = 1;
+	m.vt = v + 892 + d;
+#ifdef MCU_FASTCHECK
+	ib_ahead = 0; ib_done++;
+	ib_pins[(!(pin & 2)) | (!(pin & 4)) << 1 | (!(pin & 0x100)) << 2 | (!(pin & 0x400)) << 3 | (!(pin & 0x10)) << 4 | (!(pin & 0x80)) << 5]++;
+#endif
+	return 1;
 }
 #endif
 
