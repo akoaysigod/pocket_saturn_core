@@ -1418,9 +1418,9 @@ module Saturn
 	CDB_HLE
 `ifdef CD_EXTIO
 	// the Pocket: the firmware with the disc source (fw/cdb: build.sh SMPC_FW=1 CD_SRC=1) in two RAM banks, 20480 +
-	// 2048 words (88 KB; Quartus maps this byte-enabled RAM in 4096-word groups of 16 M10K: a second bank of 2048 words
-	// costs 8 M10K where growing the one RAM would cost 16)
-	#(.FW_FILE("rtl/Saturn/CD/cdb_hle_pocket_fw.hex"), .RAM_WORDS(22528),
+	// 2304 words (89 KB; Quartus maps this byte-enabled RAM in 4096-word groups of 16 M10K: the second bank took 8 M10K
+	// at 2048 words, 16 at 2304, the size Region = Auto's disc read needed)
+	#(.FW_FILE("rtl/Saturn/CD/cdb_hle_pocket_fw.hex"), .RAM_WORDS(22784),
 	  .RAM_BANK0(20480), .FW_FILE1("rtl/Saturn/CD/cdb_hle_pocket_fw_1.hex"))
 `else
 `ifdef SMPC_FW

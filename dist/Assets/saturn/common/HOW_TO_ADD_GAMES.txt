@@ -55,8 +55,10 @@ Notes
   - The .json's name is the name in the menu and the name of the game's save files
     (in Saves/saturn/akoaysigod.Saturn/). Renaming the .json starts the game with empty
     backup RAM.
-  - Region: the core can't read a disc's region on the Pocket and starts as USA. For a
-    Japanese or European game, set Core Settings > Region, then choose Reset.
+  - Region: with Core Settings > Region = Auto (the default) the core reads the disc's
+    region; a Japanese or European disc restarts the core once as it starts. A disc for
+    several regions starts as the first it lists. To choose one, set Core Settings >
+    Region, then choose Reset.
   - Games that need a RAM cartridge (1 MB or 4 MB): set Core Settings > Cartridge, then
     choose Reset. "Backup RAM" gives the save cartridge, saved with the game.
   - Not supported: CHD (convert it: chdman extractcd -i MyGame.chd -o MyGame.cue), ISO

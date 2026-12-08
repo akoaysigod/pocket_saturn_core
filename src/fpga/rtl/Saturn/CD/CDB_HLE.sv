@@ -645,8 +645,8 @@ endmodule
 
 `ifdef CD_EXTIO
 // (CD_EXTIO, the Pocket) the CPU RAM in two banks: BANK0 words (INIT), then WORDS - BANK0 more (INIT1) in a second RAM,
-// whose size need not be a multiple of Quartus's 4096-word groups (the Pocket: 20480 + 2048 words = 80 + 8 M10K, where
-// one RAM of 22528 words would take 96). Bank 1's address is the word address - BANK0 (the low bits only when BANK0 is a
+// whose size need not be a multiple of Quartus's 4096-word groups (the Pocket: 20480 + 2304 words = 80 + 16 M10K, where
+// one RAM of 22784 words would take 96). Bank 1's address is the word address - BANK0 (the low bits only when BANK0 is a
 // multiple of bank 1's power-of-two size, as here: no subtractor). The read data is one clock late as in CDB_HLE_RAM;
 // the bank of the read is registered with it.
 module CDB_HLE_RAM2 #(parameter WORDS = 10240, parameter AW = 14, parameter INIT = "", parameter BANK0 = WORDS,

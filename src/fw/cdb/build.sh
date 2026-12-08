@@ -7,7 +7,7 @@
 # cdb_hle_smpc_fw.hex. The program is generated from the SMPC ROM (MIF, default the RTL tree's smpc.mif).
 # CD_SRC=1: with the Pocket's disc source (cd_src.c: APF data slots, the .cue, read-ahead, seek hints; for CDB_HLE's EXT
 # port, RTL macro CD_EXTIO; glue/cd/REPORT.txt design B2); CD_SRC_L2=0 leaves out its second read-ahead level (spare CD
-# RAM pages). SMPC_FW=1 CD_SRC=1 is the Pocket's image: 88 KB in CDB_HLE's two RAM banks (WORDS 22528, BANK0 20480),
+# RAM pages). SMPC_FW=1 CD_SRC=1 is the Pocket's image: 89 KB in CDB_HLE's two RAM banks (WORDS 22784, BANK0 20480),
 # cdb_hle_pocket_fw.hex + cdb_hle_pocket_fw_1.hex. CD_SRC=1 alone (the benches' 40 KB image) needs OUT.
 # BANK0=n (< WORDS): two image files for the two-bank RAM: OUT = words 0 .. n - 1, OUT minus .hex + _1.hex = the rest.
 # DEFS: more C defines (experiments). Without CD_SRC / BANK0 / DEFS the images are the ones built before these options.
@@ -27,7 +27,7 @@ LDS=link.ld
 SF=
 if [ -n "$SMPC_FW" ]; then
   if [ -n "$CD_SRC" ]; then
-    WORDS=${WORDS:-22528}; BANK0=${BANK0:-20480}
+    WORDS=${WORDS:-22784}; BANK0=${BANK0:-20480}
     OUT=${OUT:-$RTL/Saturn/CD/cdb_hle_pocket_fw.hex}
   fi
   WORDS=${WORDS:-20480}
