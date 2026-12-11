@@ -6,8 +6,9 @@
 // clock crossing to core_bridge_cmd (cd_apf), the ring (cd_ring) and the streamer (cd_stream).
 //
 // Firmware words (CDB_HLE I/O 0x60-0x7C, EXT_A = word 0-7):
-//   0x60 W ID      {data slot id [15:0]}                   R STATUS {SLOTS[27:24], 0xCD[23:16], err[6:4], disc_in[3],
-//                                                                    0, dt_busy[1], cmd_busy[0]} (busy from the write on)
+//   0x60 W ID      {data slot id [15:0]}                   R STATUS {SLOTS[27:24], 0xCD[23:16], load_speed[9:8],
+//                                                                    err[6:4], disc_in[3], 0, dt_busy[1], cmd_busy[0]}
+//                                                                    (busy from the write on; load_speed: pk_settings)
 //   0x64 W OFFSET  byte offset in the slot's file          R DTQ    the data slot table word last read
 //   0x68 W DEST    {length in bytes [31:16], ring byte offset [15:0]} (the bridge writes go to BASE << 28 + offset)
 //   0x6C W START   start the data slot read (ID / OFFSET / DEST held until STATUS.cmd_busy falls)
@@ -34,6 +35,7 @@ module cd_src_b #(
 	output reg         disc_in,
 	output reg [ 3: 0] area = 4'h0,
 	output reg         area_wr = 1'b0,
+	input      [ 1: 0] load_speed,         // clk_sys (pk_settings, quasi-static): CD data sector rate 2x << load_speed
 	input              sec_req,
 	input      [23: 0] sec_lba,
 	output             sec_wr,
@@ -79,7 +81,7 @@ module cd_src_b #(
 	assign dsr_id         = {8'h00, id};
 	assign dsr_bridgeaddr = {BASE, 13'h0000, dest};
 	assign dsr_length     = {17'h00000, len};
-	assign ext_rd = ext_a[0] ? dt_q : {4'd0, 4'(SLOTS), 8'hCD, 9'd0, cmd_err, disc_in, 1'b0, dt_busy | dt_rd, cmd_busy | cmd_start};
+	assign ext_rd = ext_a[0] ? dt_q : {4'd0, 4'(SLOTS), 8'hCD, 6'd0, load_speed, 1'b0, cmd_err, disc_in, 1'b0, dt_busy | dt_rd, cmd_busy | cmd_start};
 
 	cd_apf apf (
 		.clk(clk), .dt_rd(dt_rd), .dt_addr({4'd0, dt_addr}), .dt_busy(dt_busy), .dt_q(dt_q),
