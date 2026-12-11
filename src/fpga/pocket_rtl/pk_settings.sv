@@ -11,6 +11,8 @@
 //   0x80000008  W  Region (MiSTer O[35:33])             0 Japan, 1 Taiwan, 2 USA, 3 Brazil, 4 Korea, 5 Asia PAL,
 //                                                       6 Europe, 7 Auto                         (reset 7 = Auto)
 //   0x8000000C  W  Timing (MiSTer OS)                   0 Original, 1 Fast                       (reset 0)
+//                  with A8_TRIM (FAST stays Original): Load speed, the CD block firmware's data sector rate
+//                  (load_speed -> cd_src_b STATUS[9:8]): 0 Normal (2x, as the drive), 1 4x, 2 8x (reset 0)
 //   0x80000010  W  Blurred VDP1 mesh (MiSTer OV)        0 Off, 1 On                              (reset 0)
 //   0x80000014  W  Deinterlacing (MiSTer O[29])         0 Weave (APF), 1 Bob                     (reset 0)
 //   0x80000018  W  Pad mapping (pk_pad presets)         0..3                                     (reset 0)
@@ -61,6 +63,7 @@ module pk_settings (
 	output reg  [ 3:0] area_code = 4'h4,   // clk_sys: SMPC_AREA
 	output reg         pal = 1'b0,         // clk_sys: PAL (core, CEGen rate select, clk_reconf mode, av_video)
 	output reg         fast = 1'b0,        // clk_sys: FAST ("Timing")
+	output reg  [ 1:0] load_speed = 2'd0,  // clk_sys: (A8_TRIM) Load speed: CD data sector rate 2x << load_speed
 	output reg         blur = 1'b0,        // clk_sys: BLUR_MESH
 	output reg         bob = 1'b0,         // clk_sys: av_video BOB
 	output reg  [ 1:0] padmap = 2'd0,      // clk_sys: pk_pad preset
@@ -80,6 +83,7 @@ module pk_settings (
 	reg  [3:0] r_aarea = 4'h0;             // (0: not written, the disc's area)
 	reg        r_fast = 1'b0, r_blur = 1'b0, r_bob = 1'b0, r_dz = 1'b0;
 	reg  [1:0] r_pad = 2'd0;
+	reg        r_lsp1 = 1'b0;              // (A8_TRIM) Load speed bit 1 (bit 0 is r_fast)
 	reg [16:0] r_rst = 17'd0;              // [16]: reset pulse running
 `ifdef A6_DBG
 	reg  [1:0] r_lay = 2'd0;               // (A6)
@@ -99,6 +103,8 @@ module pk_settings (
 			6'h02: r_region <= v[2:0];
 `ifndef A8_TRIM
 			6'h03: r_fast <= v[0];
+`else
+			6'h03: {r_lsp1, r_fast} <= v[1:0];   // (A8_TRIM) Load speed
 `endif
 			6'h04: r_blur <= v[0];
 			6'h05: r_bob <= v[0];
@@ -143,10 +149,10 @@ module pk_settings (
 	//  auto cart [3:1], dz [0]}
 `ifdef A6_DBG
 	// (A6) {layout [24:23], wcoff [22], flgoff [21], gap2 [20], then the bits above at [19:0]}
-	localparam [24:0] S_INIT = {2'd0, 1'b0, FLG_OFF0, 1'b0, 1'b0, 3'd7, 3'd0, 1'b0, 1'b0, 1'b0, 2'd0, 4'h0, 3'd0, 1'b0};   // (A7: FLG_OFF0)
-	reg [24:0] s0 = S_INIT, s1 = S_INIT;
+	localparam [25:0] S_INIT = {1'b0, 2'd0, 1'b0, FLG_OFF0, 1'b0, 1'b0, 3'd7, 3'd0, 1'b0, 1'b0, 1'b0, 2'd0, 4'h0, 3'd0, 1'b0};   // (A7: FLG_OFF0)
+	reg [25:0] s0 = S_INIT, s1 = S_INIT;   // ([25]: Load speed bit 1)
 	always @(posedge clk_sys) begin
-		s0 <= {r_lay, r_wcoff, r_flgoff, r_gap2, r_rst[16], r_region, r_cart, r_fast, r_blur, r_bob, r_pad, r_aarea, r_acart, r_dz};
+		s0 <= {r_lsp1, r_lay, r_wcoff, r_flgoff, r_gap2, r_rst[16], r_region, r_cart, r_fast, r_blur, r_bob, r_pad, r_aarea, r_acart, r_dz};
 		s1 <= s0;
 	end
 `ifdef A8_TRIM
@@ -161,10 +167,10 @@ module pk_settings (
 	assign dbg_gap2   = s1[20];
 `endif
 `else
-	localparam [19:0] S_INIT = {1'b0, 3'd7, 3'd0, 1'b0, 1'b0, 1'b0, 2'd0, 4'h0, 3'd0, 1'b0};
-	reg [19:0] s0 = S_INIT, s1 = S_INIT;
+	localparam [20:0] S_INIT = {1'b0, 1'b0, 3'd7, 3'd0, 1'b0, 1'b0, 1'b0, 2'd0, 4'h0, 3'd0, 1'b0};
+	reg [20:0] s0 = S_INIT, s1 = S_INIT;   // ([20]: Load speed bit 1)
 	always @(posedge clk_sys) begin
-		s0 <= {r_rst[16], r_region, r_cart, r_fast, r_blur, r_bob, r_pad, r_aarea, r_acart, r_dz};
+		s0 <= {r_lsp1, r_rst[16], r_region, r_cart, r_fast, r_blur, r_bob, r_pad, r_aarea, r_acart, r_dz};
 		s1 <= s0;
 	end
 `endif
@@ -187,8 +193,14 @@ module pk_settings (
 	always @(posedge clk_sys) begin
 `ifdef A8_TRIM
 		fast   <= 1'b0;                        // (A8) Timing = Original
+`ifdef A6_DBG
+		load_speed <= {s1[25], s1[12]};        // (A8_TRIM) Load speed
+`else
+		load_speed <= {s1[20], s1[12]};        // (A8_TRIM) Load speed
+`endif
 `else
 		fast   <= s1[12];
+		load_speed <= 2'd0;
 `endif
 		blur   <= s1[11];
 		bob    <= s1[10];

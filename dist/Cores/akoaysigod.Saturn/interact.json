@@ -95,6 +95,30 @@
                 ]
             },
             {
+                "name": "Load speed",
+                "id": 4,
+                "type": "list",
+                "enabled": true,
+                "persist": true,
+                "writeonly": true,
+                "address": "0x8000000C",
+                "defaultval": 0,
+                "options": [
+                    {
+                        "value": 0,
+                        "name": "Normal (2x)"
+                    },
+                    {
+                        "value": 1,
+                        "name": "Fast (4x data)"
+                    },
+                    {
+                        "value": 2,
+                        "name": "Faster (8x data)"
+                    }
+                ]
+            },
+            {
                 "name": "Blurred VDP1 mesh",
                 "id": 5,
                 "type": "list",

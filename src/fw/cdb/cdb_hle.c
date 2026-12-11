@@ -1459,6 +1459,22 @@ enum { CommandPhaseBias = __COUNTER__ + 1 };
 			    }									\
 			   }
 
+// The time of one sector in the drive's play phase: 1x (75 sectors/s) for audio, 2x for data, as Mednafen's drive.
+// CD_SRC_FW (the Pocket): Core Settings "Load speed" (cd_src_b STATUS[9:8], 0-2) multiplies the data rate by 2^n
+// (4x, 8x). The drive still waits for the disc source (src_read), so a rate the SD card cannot keep up with only
+// costs the wait; CD-DA, seeks and the spin-up keep their timing.
+static int32_t SectorPeriod(void)
+{
+ if(!(SubQBuf_Safe[0] & 0x40))
+  return (44100 * 256) / 75;
+#ifdef CD_SRC_FW
+ unsigned n = (IO_X_STATUS >> XS_LSPD_SH) & 3;
+ return ((44100 * 256) / 150) >> (n > 2 ? 2 : n);
+#else
+ return (44100 * 256) / 150;
+#endif
+}
+
 uint8_t GetDriveStatus(void)
 {
    return CurPosInfo.status;
@@ -2091,7 +2107,7 @@ static void Drive_Run(int32_t clocks)
 	  {
 	   PlaySectorProcessed = false;
 	   DrivePhase = DRIVEPHASE_PLAY;
-	   DriveCounter += (44100 * 256) / ((SubQBuf_Safe[0] & 0x40) ? 150 : 75);
+	   DriveCounter += SectorPeriod();
 	  }
          }
         }
@@ -2204,7 +2220,7 @@ static void Drive_Run(int32_t clocks)
 	 }
 	}
 
-	DriveCounter += (44100 * 256) / ((SubQBuf_Safe[0] & 0x40) ? 150 : 75);
+	DriveCounter += SectorPeriod();
 	break;
    }
   }
