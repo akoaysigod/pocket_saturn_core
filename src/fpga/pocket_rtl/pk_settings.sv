@@ -149,10 +149,10 @@ module pk_settings (
 	//  auto cart [3:1], dz [0]}
 `ifdef A6_DBG
 	// (A6) {layout [24:23], wcoff [22], flgoff [21], gap2 [20], then the bits above at [19:0]}
-	localparam [24:0] S_INIT = {2'd0, 1'b0, FLG_OFF0, 1'b0, 1'b0, 3'd7, 3'd0, 1'b0, 1'b0, 1'b0, 2'd0, 4'h0, 3'd0, 1'b0};   // (A7: FLG_OFF0)
-	reg [24:0] s0 = S_INIT, s1 = S_INIT;
+	localparam [25:0] S_INIT = {1'b0, 2'd0, 1'b0, FLG_OFF0, 1'b0, 1'b0, 3'd7, 3'd0, 1'b0, 1'b0, 1'b0, 2'd0, 4'h0, 3'd0, 1'b0};   // (A7: FLG_OFF0)
+	reg [25:0] s0 = S_INIT, s1 = S_INIT;   // ([25]: Load speed bit 1)
 	always @(posedge clk_sys) begin
-		s0 <= {r_lay, r_wcoff, r_flgoff, r_gap2, r_rst[16], r_region, r_cart, r_fast, r_blur, r_bob, r_pad, r_aarea, r_acart, r_dz};
+		s0 <= {r_lsp1, r_lay, r_wcoff, r_flgoff, r_gap2, r_rst[16], r_region, r_cart, r_fast, r_blur, r_bob, r_pad, r_aarea, r_acart, r_dz};
 		s1 <= s0;
 	end
 `ifdef A8_TRIM
@@ -194,7 +194,7 @@ module pk_settings (
 `ifdef A8_TRIM
 		fast   <= 1'b0;                        // (A8) Timing = Original
 `ifdef A6_DBG
-		load_speed <= 2'd0;
+		load_speed <= {s1[25], s1[12]};        // (A8_TRIM) Load speed
 `else
 		load_speed <= {s1[20], s1[12]};        // (A8_TRIM) Load speed
 `endif
