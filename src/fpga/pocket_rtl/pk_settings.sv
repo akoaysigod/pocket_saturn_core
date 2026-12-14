@@ -11,6 +11,7 @@
 //   0x80000008  W  Region (MiSTer O[35:33])             0 Japan, 1 Taiwan, 2 USA, 3 Brazil, 4 Korea, 5 Asia PAL,
 //                                                       6 Europe, 7 Auto                         (reset 7 = Auto)
 //   0x8000000C  W  Timing (MiSTer OS)                   0 Original, 1 Fast                       (reset 0)
+//                  with A8_TRIM (FAST stays Original): Multitap, 0 Off, 1 a 6-Player Adaptor on port 2 (reset 0)
 //   0x80000010  W  Blurred VDP1 mesh (MiSTer OV)        0 Off, 1 On                              (reset 0)
 //   0x80000014  W  Deinterlacing (MiSTer O[29])         0 Weave (APF), 1 Bob                     (reset 0)
 //   0x80000018  W  Pad mapping (pk_pad presets)         0..3                                     (reset 0)
@@ -61,6 +62,7 @@ module pk_settings (
 	output reg  [ 3:0] area_code = 4'h4,   // clk_sys: SMPC_AREA
 	output reg         pal = 1'b0,         // clk_sys: PAL (core, CEGen rate select, clk_reconf mode, av_video)
 	output reg         fast = 1'b0,        // clk_sys: FAST ("Timing")
+	output reg         multitap = 1'b0,    // clk_sys: (A8_TRIM) Multitap: a 6-Player Adaptor on port 2 (players 2-4)
 	output reg         blur = 1'b0,        // clk_sys: BLUR_MESH
 	output reg         bob = 1'b0,         // clk_sys: av_video BOB
 	output reg  [ 1:0] padmap = 2'd0,      // clk_sys: pk_pad preset
@@ -97,9 +99,7 @@ module pk_settings (
 			6'h00: r_rst <= 17'h10000;
 			6'h01: r_cart <= v[2:0];
 			6'h02: r_region <= v[2:0];
-`ifndef A8_TRIM
-			6'h03: r_fast <= v[0];
-`endif
+			6'h03: r_fast <= v[0];                 // (A8_TRIM: Multitap)
 			6'h04: r_blur <= v[0];
 			6'h05: r_bob <= v[0];
 			6'h06: r_pad <= v[1:0];
@@ -187,8 +187,10 @@ module pk_settings (
 	always @(posedge clk_sys) begin
 `ifdef A8_TRIM
 		fast   <= 1'b0;                        // (A8) Timing = Original
+		multitap <= s1[12];                    // (A8_TRIM) the Timing address carries Multitap
 `else
 		fast   <= s1[12];
+		multitap <= 1'b0;
 `endif
 		blur   <= s1[11];
 		bob    <= s1[10];
