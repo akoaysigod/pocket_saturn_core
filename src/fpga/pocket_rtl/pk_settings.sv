@@ -11,6 +11,7 @@
 //   0x80000008  W  Region (MiSTer O[35:33])             0 Japan, 1 Taiwan, 2 USA, 3 Brazil, 4 Korea, 5 Asia PAL,
 //                                                       6 Europe, 7 Auto                         (reset 7 = Auto)
 //   0x8000000C  W  Timing (MiSTer OS)                   0 Original, 1 Fast                       (reset 0)
+//                  with A8_TRIM (FAST stays Original): Multitap, 0 Off, 1 a 6-Player Adaptor on port 2 (reset 0)
 //   0x80000010  W  Blurred VDP1 mesh (MiSTer OV)        0 Off, 1 On                              (reset 0)
 //   0x80000014  W  Deinterlacing (MiSTer O[29])         0 Weave (APF), 1 Bob                     (reset 0)
 //   0x80000018  W  Pad mapping (pk_pad presets)         0..3                                     (reset 0)
@@ -28,9 +29,9 @@
 //                                                       A7_FIX: reset 1 = Off, interact.json defaultval 1)
 //   0x8000003C  W  PSRAM gap                            0 one PSRAM cycle, 1 two                  (reset 0 = one)
 //   outputs dbg_* = the clk_sys synchroniser's second stage (s1), as quasi-static as the other settings
-//   (A8, work/a8, with `define A8_TRIM: Timing and the four A6 settings leave the menu, interact.json ids 4 and 8-11;
-//   fast = 0 (Original) and dbg_* = the defaults (layout 0, write combining on, flags off, gap one) as constants, so
-//   synthesis removes the logic behind them; writes to 0x8000000C and 0x80000030-3C are ignored)
+//   (A8, work/a8, with `define A8_TRIM: Timing and the four A6 settings leave the menu, interact.json ids 4 and 8-11
+//   (4 is Multitap now, at Timing's address); fast = 0 (Original) and dbg_* = the defaults (layout 0, write combining
+//   on, flags off, gap one) as constants, so synthesis removes the logic behind them; writes to 0x80000030-3C are ignored)
 // Derived as in MiSTer's emu: cart_type = Auto ? auto_cart : sel < 6 ? sel : 0; area_code from the region list
 // (Auto -> the auto register, else the disc's area, else USA); PAL = area_code >= 0xA.
 // The disc's area (disc_area, clk_sys): the CD block firmware reads it from the disc's system ID once per disc scan,
@@ -61,6 +62,7 @@ module pk_settings (
 	output reg  [ 3:0] area_code = 4'h4,   // clk_sys: SMPC_AREA
 	output reg         pal = 1'b0,         // clk_sys: PAL (core, CEGen rate select, clk_reconf mode, av_video)
 	output reg         fast = 1'b0,        // clk_sys: FAST ("Timing")
+	output reg         multitap = 1'b0,    // clk_sys: (A8_TRIM) Multitap: a 6-Player Adaptor on port 2 (players 2-4)
 	output reg         blur = 1'b0,        // clk_sys: BLUR_MESH
 	output reg         bob = 1'b0,         // clk_sys: av_video BOB
 	output reg  [ 1:0] padmap = 2'd0,      // clk_sys: pk_pad preset
@@ -97,9 +99,7 @@ module pk_settings (
 			6'h00: r_rst <= 17'h10000;
 			6'h01: r_cart <= v[2:0];
 			6'h02: r_region <= v[2:0];
-`ifndef A8_TRIM
-			6'h03: r_fast <= v[0];
-`endif
+			6'h03: r_fast <= v[0];                 // (A8_TRIM: Multitap)
 			6'h04: r_blur <= v[0];
 			6'h05: r_bob <= v[0];
 			6'h06: r_pad <= v[1:0];
@@ -187,8 +187,10 @@ module pk_settings (
 	always @(posedge clk_sys) begin
 `ifdef A8_TRIM
 		fast   <= 1'b0;                        // (A8) Timing = Original
+		multitap <= s1[12];                    // (A8_TRIM) the Timing address carries Multitap
 `else
 		fast   <= s1[12];
+		multitap <= 1'b0;
 `endif
 		blur   <= s1[11];
 		bob    <= s1[10];

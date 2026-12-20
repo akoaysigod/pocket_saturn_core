@@ -507,6 +507,14 @@ saturn_top #(.ARB_LEAN(ARB_LEAN)) isat (
     .dsr_err          ( target_dataslot_err ),
     .boot_done        ( boot_done ),
     .cont1_key        ( cont1_key[15:0] ),
+    .cont2_key        ( cont2_key[15:0] ),
+    // connected: APF's controller type [31:28] 2 or 3, a docked game controller (0 none, 4 keyboard, 5 mouse: those two
+    // put their own data in controller 3's and 4's registers)
+    .cont2_on         ( cont2_key[31:29] == 3'b001 ),
+    .cont3_key        ( cont3_key[15:0] ),
+    .cont3_on         ( cont3_key[31:29] == 3'b001 ),
+    .cont4_key        ( cont4_key[15:0] ),
+    .cont4_on         ( cont4_key[31:29] == 3'b001 ),
 
     .cram0_a          ( cram0_a ),
     .cram0_dq_out     ( cram0_dq_out ),

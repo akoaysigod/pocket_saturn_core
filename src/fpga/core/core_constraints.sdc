@@ -40,7 +40,7 @@ set_false_path -to [get_registers {*|iset|s0[*] *|iset|rtc_tgl_s[0]}]
 set_false_path -to [get_registers {*|ivid|on_s0 *|ivid|disp_s0 *|ivid|f_s0[*] *|ivid|set_s0[*]}]
 set_false_path -from [get_registers {*|iset|rtc_d[*]}] -to $clk_sys
 # pk_pad: controller keys (2-flop per bit)
-set_false_path -to [get_registers {*|ipad|k0[*]}]
+set_false_path -to [get_registers {*|ipad|k0[*] *|ipad2|k0[*] *|isat|joy_on_s[0] *|isat|joy_on_s[1] *|isat|joy_on_s[2]}]
 # clk_reconf: PLL mode {PAL, DOTSEL} (3-flop synchroniser) and the PLL's lock (asynchronous output, 3-flop)
 set_false_path -to [get_registers {*|irec|m_s0[*] *|irec|lk_s[0]}]
 # cd_src_b / cd_apf (glue/cd REPORT 7): toggle handshakes (2-flop both ways); values held stable across them:

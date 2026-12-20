@@ -95,6 +95,26 @@
                 ]
             },
             {
+                "name": "Multitap",
+                "id": 4,
+                "type": "list",
+                "enabled": true,
+                "persist": true,
+                "writeonly": true,
+                "address": "0x8000000C",
+                "defaultval": 0,
+                "options": [
+                    {
+                        "value": 0,
+                        "name": "Off"
+                    },
+                    {
+                        "value": 1,
+                        "name": "Port 2 (players 2-4)"
+                    }
+                ]
+            },
+            {
                 "name": "Blurred VDP1 mesh",
                 "id": 5,
                 "type": "list",
