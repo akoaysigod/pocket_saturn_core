@@ -64,6 +64,14 @@ for l in open(sys.argv[2]):
     DEC[(int(ic, 16), int(st), int(it), int(t), int(da))] = unpack(int(v, 16))
 OUT = sys.argv[3]
 FAITHFUL = len(sys.argv) > 4 and sys.argv[4] == '1'
+# INTBACK's time optimisation (IREG1 bit 1 = 0): the ROM starts the pads' read so that it ends 8 timer C ticks (1 ms)
+# before the next VBLANK-in (075F LAI 8, taken off the start time ERAM0:ERAM1). It ends on time here too by the MCU's
+# own clock, but the translated code makes its outputs later than that: up to 0.7 ms with one or two pads, 1.6 ms with
+# the 6-Player Adaptor, whose data so came after VBLANK-in. 15 ticks (1.9 ms) instead: before it with both.
+IB_MARGIN = 15
+if not FAITHFUL:
+    if rom[0x75F] != 0x238: sys.exit('075F is not LAI 8')
+    rom[0x75F] = 0x230 | IB_MARGIN
 
 
 def deci(ic, state, st, da):

@@ -29,9 +29,9 @@
 //                                                       A7_FIX: reset 1 = Off, interact.json defaultval 1)
 //   0x8000003C  W  PSRAM gap                            0 one PSRAM cycle, 1 two                  (reset 0 = one)
 //   outputs dbg_* = the clk_sys synchroniser's second stage (s1), as quasi-static as the other settings
-//   (A8, work/a8, with `define A8_TRIM: Timing and the four A6 settings leave the menu, interact.json ids 4 and 8-11;
-//   fast = 0 (Original) and dbg_* = the defaults (layout 0, write combining on, flags off, gap one) as constants, so
-//   synthesis removes the logic behind them; writes to 0x8000000C and 0x80000030-3C are ignored)
+//   (A8, work/a8, with `define A8_TRIM: Timing and the four A6 settings leave the menu, interact.json ids 4 and 8-11
+//   (4 is Multitap now, at Timing's address); fast = 0 (Original) and dbg_* = the defaults (layout 0, write combining
+//   on, flags off, gap one) as constants, so synthesis removes the logic behind them; writes to 0x80000030-3C are ignored)
 // Derived as in MiSTer's emu: cart_type = Auto ? auto_cart : sel < 6 ? sel : 0; area_code from the region list
 // (Auto -> the auto register, else the disc's area, else USA); PAL = area_code >= 0xA.
 // The disc's area (disc_area, clk_sys): the CD block firmware reads it from the disc's system ID once per disc scan,

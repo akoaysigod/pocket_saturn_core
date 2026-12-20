@@ -310,10 +310,12 @@ module saturn_top #(
 	// ============================================================================================== pad (port 1)
 	wire [15:0] joy1, joy2;
 	pk_pad ipad (.clk_sys(clk_sys), .keys_74(cont1_key), .map(set_padmap), .joy1(joy1));
-	pk_pad ipad2 (.clk_sys(clk_sys), .keys_74(cont2_key), .map(set_padmap), .joy1(joy2));   // (controller 2: port 2)
-	wire [15:0] joy3, joy4;
-	pk_pad ipad3 (.clk_sys(clk_sys), .keys_74(cont3_key), .map(set_padmap), .joy1(joy3));
-	pk_pad ipad4 (.clk_sys(clk_sys), .keys_74(cont4_key), .map(set_padmap), .joy1(joy4));
+	// controllers 2-4 (port 2) share one mapper: HPS2PAD reads one at a time and picks it with joy2_sel (clk_sys; always
+	// controller 2 without the multitap). The multitap selects a controller two nibbles before the first one with its
+	// buttons, well over the mapper's 3 clocks.
+	wire [ 1:0] joy2_sel;
+	wire [15:0] port2_key = joy2_sel == 2'd0 ? cont2_key : joy2_sel == 2'd1 ? cont3_key : cont4_key;
+	pk_pad ipad2 (.clk_sys(clk_sys), .keys_74(port2_key), .map(set_padmap), .joy1(joy2));
 	reg  [5:0] joy_on_s = 6'd0;            // (quasi-static: 2-flop synchronisers, false path to their first stages)
 	always @(posedge clk_sys) joy_on_s <= {joy_on_s[2:0], cont4_on, cont3_on, cont2_on};
 	wire       joy2_on = joy_on_s[3], joy3_on = joy_on_s[4], joy4_on = joy_on_s[5];
@@ -321,7 +323,7 @@ module saturn_top #(
 		.PDR1I(SMPC_PDR1I), .PDR1O(SMPC_PDR1O), .DDR1(SMPC_DDR1),
 		.PDR2I(SMPC_PDR2I), .PDR2O(SMPC_PDR2O), .DDR2(SMPC_DDR2),
 		.CLK(clk_sys), .MTAP(set_mtap),
-		.JOY1(joy1), .JOY2(joy2), .JOY2_ON(joy2_on), .JOY3(joy3), .JOY3_ON(joy3_on), .JOY4(joy4), .JOY4_ON(joy4_on)
+		.JOY1(joy1), .JOY2_SEL(joy2_sel), .JOY2(joy2), .JOY2_ON(joy2_on), .JOY3_ON(joy3_on), .JOY4_ON(joy4_on)
 	);
 
 	// ============================================================================================== SDRAM (sdram1, emu)
