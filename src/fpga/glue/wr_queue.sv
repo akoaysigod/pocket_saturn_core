@@ -92,8 +92,10 @@ module wr_queue #(
 	wire [DD:0] dhead_n = dhead + (DD+1)'(m_wd_pop);
 	always_ff @(posedge clk) begin
 `ifdef FRESH_WRQ_LENRAM
-		if (push)       amem[ctail[CD-1:0]]        <= {5'd0, req_addr};
-		else if (merge) amem[ctail[CD-1:0] - 1'b1] <= {o_len + 5'd1, o_next[AW-1:5], o_lo};
+		// A merge implies req_addr == o_next. Share the enable and block address.
+		if (req_valid)
+			amem[merge ? (ctail[CD-1:0] - 1'b1) : ctail[CD-1:0]] <=
+				{merge ? (o_len + 5'd1) : 5'd0, req_addr[AW-1:5], merge ? o_lo : req_addr[4:0]};
 		head_q <= amem[chead_n[CD-1:0]];
 `else
 		if (push) amem[ctail[CD-1:0]] <= req_addr;
