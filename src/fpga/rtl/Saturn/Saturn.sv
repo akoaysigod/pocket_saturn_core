@@ -191,6 +191,7 @@ module Saturn
 	
 	
 	
+	output     [ 1: 0] DOT_ORIGIN,
 	output     [ 7: 0] R,
 	output     [ 7: 0] G,
 	output     [ 7: 0] B,
@@ -212,6 +213,7 @@ module Saturn
 	
 	input              FAST,
 	input              BLUR_MESH,
+	input      [ 1:0]  TRANSPARENCY,
 	
 	input      [ 7: 0] SCRN_EN,
 	input      [ 2: 0] SND_EN,
@@ -378,6 +380,8 @@ module Saturn
 	//VDP2
 	bit  [15:0] VDP2_DO;
 	bit  [15:0] FBDI;
+	wire        FB_HIGH;
+	wire        DIRECT_RGB;
 	bit  [15:0] FBDO;
 	bit         HTIM_N;
 	bit         VTIM_N;
@@ -1175,6 +1179,7 @@ module Saturn
 		.HTIM_N(HTIM_N),
 		.VOUTI(FBDO),
 		.VOUTO(FBDI),
+		.VOUT_HIGH(FB_HIGH),
 		
 		.VRAM_A(VDP1_VRAM_A),
 		.VRAM_D(VDP1_VRAM_D),
@@ -1214,6 +1219,8 @@ module Saturn
 		
 		.FAST(FAST),
 		.BLUR_MESH(BLUR_MESH),
+		.TRANSPARENCY(TRANSPARENCY),
+		.DIRECT_RGB(DIRECT_RGB),
 		
 		.DBG_EXT(DBG_EXT)
 		
@@ -1249,6 +1256,8 @@ module Saturn
 		.HTIM_N(HTIM_N),
 		.VTIM_N(VTIM_N),
 		.FBDI(FBDI),
+		.FB_HIGH(FB_HIGH),
+		.DIRECT_RGB(DIRECT_RGB),
 		.FBDO(FBDO),
 		
 		.PAL(PAL),
@@ -1271,6 +1280,7 @@ module Saturn
 		.RB0_Q(VDP2_RB0_Q),
 		.RB1_Q(VDP2_RB1_Q),
 		
+		.DOT_ORIGIN(DOT_ORIGIN),
 		.R(R),
 		.G(G),
 		.B(B),

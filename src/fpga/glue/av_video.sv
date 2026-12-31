@@ -67,6 +67,9 @@ module av_video #(
     input  wire [1:0]  hres,                 // [1] hi-res, [0] 352 / 704
     input  wire [1:0]  vres,                 // 0 224, 1 240, 2 256 lines
     input  wire        pal,
+    input  wire        soft_mesh,            // soften type C sprite/background checkers (640/704)
+    input  wire [1:0]  dot_origin,           // {high-res type C, sprite won}, aligned with r/g/b
+    input  wire [1:0]  blend_low,            // 0 off, 1 interpolate, 3 blend both copies (320/352 only)
     input  wire        bob,                  // setting: interlaced fields as progressive frames
 `ifdef A6_DBG
     input  wire        ovl_on,               // (A6, clk_sys) debug squares on
@@ -76,14 +79,21 @@ module av_video #(
     output wire [23:0] video_rgb_ov,         // (A6) video_rgb with the debug squares (to the APF)
 `endif
     input  wire        clk_pix,
-    output reg  [23:0] video_rgb  = 24'd0,
-    output reg         video_de   = 1'b0,
-    output reg         video_skip = 1'b0,
-    output reg         video_vs   = 1'b0,
-    output reg         video_hs   = 1'b0
+    output wire [23:0] video_rgb,
+    output wire        video_de,
+    output wire        video_skip,
+    output wire        video_vs,
+    output wire        video_hs
 );
+    reg  [23:0] early_rgb  = 24'd0;
+    reg         early_de   = 1'b0;
+    reg         early_skip = 1'b0;
+    reg         early_vs   = 1'b0;
+    reg         early_hs   = 1'b0;
+
     // ---------------------------------------------------------------- clk_sys: dots and sync edges as events
     reg [23:0] s_pix = 24'd0;
+    reg [1:0] s_origin = 2'b00;
     reg        s_hact = 1'b0, s_vact = 1'b0, s_dbl = 1'b0, s_tog = 1'b0;
     reg        s_hs_tog = 1'b0, s_vs_tog = 1'b0, p_hs_n = 1'b1, p_vs_n = 1'b1;
     reg        s_fld = 1'b0, s_il = 1'b0, s_pal = 1'b0, s_wide = 1'b0;
@@ -92,6 +102,7 @@ module av_video #(
         p_hs_n <= hs_n;
         p_vs_n <= vs_n;
         if (dclk) begin
+            s_origin <= dot_origin;
             s_pix  <= (hbl_n & vbl_n) ? {r, g, b} : 24'd0;
             s_hact <= hbl_n;
             s_vact <= vbl_n;
@@ -154,6 +165,64 @@ module av_video #(
     // after a mode change, VS mid-line in interlaced field 0)
     wire       de_n   = win & s_hact & ~vs_ev;
     wire       emit   = de_n & (newdot | rep) & (pc != maxpx);
+
+    // The low-resolution path sends two samples per dot. Average only
+    // original neighbors. Never feed a filtered value into the next pair.
+    // The setting arrives from clk_sys, related to clk_pix by the same PLL.
+    reg [1:0] blend_field = 2'b00;
+    reg [23:0] prev_dot = 24'd0;
+    reg prev_ok = 1'b0;
+    // A mesh candidate contains four original dots with alternating
+    // source layers and repeating RGB555 colors. Store two adjacent
+    // comparisons to recognize ABAB. Test raw colors and delay the
+    // APF stream to apply the response over the matched region.
+    reg soft_field = 1'b0, prev_valid = 1'b0, prev_sprite = 1'b0;
+    reg prev_pair = 1'b0, prev_aba = 1'b0;
+    reg [14:0] two_back = 15'd0;
+    wire [14:0] color_now = {s_pix[23:19], s_pix[15:11], s_pix[7:3]};
+    wire [14:0] color_prev = {prev_dot[23:19], prev_dot[15:11], prev_dot[7:3]};
+    wire eligible = !s_dbl && s_origin[1] && emit && s_vact && !hs_ev;
+    wire alt_pair = eligible && prev_valid && (s_origin[0] != prev_sprite)
+                    && (color_now != color_prev);
+    wire aba = alt_pair && prev_pair && (color_now == two_back);
+    wire soften = soft_field && newdot && aba && prev_aba;
+    always @(posedge clk_pix) begin
+        if (vs_ev) begin
+            blend_field <= blend_low;
+            soft_field <= soft_mesh;
+        end
+        if (!de_n || !s_vact || hs_ev || s_dbl) begin
+            prev_valid <= 1'b0;
+            prev_pair <= 1'b0;
+            prev_aba <= 1'b0;
+        end else if (newdot) begin
+            prev_valid <= eligible;
+            prev_sprite <= s_origin[0];
+            prev_pair <= alt_pair;
+            prev_aba <= aba;
+            two_back <= color_prev;
+        end
+        if (newdot) prev_dot <= s_pix;
+        if (!de_n || !s_vact || !s_dbl || hs_ev)
+            prev_ok <= 1'b0;
+        else if (newdot) begin
+            prev_ok <= emit;
+        end
+    end
+
+    function automatic [7:0] dot_mean(input [7:0] a, input [7:0] b);
+        reg [8:0] sum;
+        begin
+            sum = {1'b0, a} + {1'b0, b} + 9'd1;
+            dot_mean = sum[8:1];
+        end
+    endfunction
+    wire [23:0] midpoint = {dot_mean(prev_dot[23:16], s_pix[23:16]),
+                            dot_mean(prev_dot[15:8],  s_pix[15:8]),
+                            dot_mean(prev_dot[7:0],   s_pix[7:0])};
+    wire use_pair = blend_field[0] && emit && s_dbl && s_vact && !hs_ev;
+    wire use_midpoint = use_pair && newdot && prev_ok;
+    wire repeat_midpoint = use_pair && !newdot && rep && blend_field[1];
 `ifdef A6_DBG
     // (A6) debug squares (header): the overlay colour of the pixel registered now (pc), 2-bit levels per channel
     reg        on_s0 = 1'b0, on_s1 = 1'b0, disp_s0 = 1'b0, disp_s1 = 1'b0;
@@ -189,11 +258,10 @@ module av_video #(
             default: ;
         endcase
     end
-    // registered with video_rgb (the s_pix branch: de_n), laid over it after the register
+    // registered with early_rgb (the s_pix branch: de_n), laid over it after the register
     reg        ov_sq = 1'b0;
     reg  [5:0] ov_c = 6'd0;
     always @(posedge clk_pix) begin ov_sq <= de_n & sq; ov_c <= {lr, lg, lb}; end
-    assign video_rgb_ov = ov_sq ? {ov_c[5:4], 6'd0, ov_c[3:2], 6'd0, ov_c[1:0], 6'd0} : video_rgb;
 `endif
 
     always @(posedge clk_pix) begin
@@ -234,37 +302,118 @@ module av_video #(
         end
 
         // outputs
-        video_de   <= de_n;
+        early_de   <= de_n;
 `ifdef A7D_VSIG
-        de_d2      <= video_de & ~de_n & ~vs_ev;                 // (A7d) the clock after DE fell (not at VS)
+        de_d2      <= early_de & ~de_n & ~vs_ev;                 // (A7d) the clock after DE fell (not at VS)
 `endif
-        video_skip <= de_n & ~emit;
-        video_vs   <= vs_ev;
+        early_skip <= de_n & ~emit;
+        early_vs   <= vs_ev;
         if (vs_ev)
 `ifdef A7D_VSIG
-            video_rgb <= {20'd0, 1'b0, s_il & s_fld, s_il, 1'b0};   // (A7d) no "last field" bit
+            early_rgb <= {20'd0, 1'b0, s_il & s_fld, s_il, 1'b0};   // (A7d) no "last field" bit
 `else
-            video_rgb <= {20'd0, LASTF[0] & s_il & s_fld, s_il & s_fld, s_il, 1'b0};
+            early_rgb <= {20'd0, LASTF[0] & s_il & s_fld, s_il & s_fld, s_il, 1'b0};
 `endif
         else if (de_n)
-            video_rgb <= s_pix;
+            // Mode 3 repeats the first sample of this dot. The existing
+            // output register already holds it. Mode 1 repeats raw RGB.
+            early_rgb <= use_midpoint ? midpoint : repeat_midpoint ? early_rgb : s_pix;
 `ifdef A7D_VSIG
-        else if (video_de || de_d2) begin                        // (A7d) the slot word on two clocks
+        else if (early_de || de_d2) begin                        // (A7d) the slot word on two clocks
 `else
-        else if (video_de) begin
+        else if (early_de) begin
 `endif
-            video_rgb <= {8'd0, slot, 13'd0};                    // end of line: scaler slot
+            early_rgb <= {8'd0, slot, 13'd0};                    // end of line: scaler slot
             ann <= 1'b1; ann_wide <= s_wide;
         end
         else
-            video_rgb <= 24'd0;
+            early_rgb <= 24'd0;
 
         // HS: one clock, at least 3 clocks after VS
-        video_hs <= 1'b0;
+        early_hs <= 1'b0;
         if (vs_ev) vs_age <= 2'd0; else if (vs_age != 2'd3) vs_age <= vs_age + 2'd1;
         if (hs_ev) begin hs_pend <= 1'b1; hs_dly <= 2'd2; end
         else if (hs_dly != 2'd0) hs_dly <= hs_dly - 2'd1;
-        else if (hs_pend && !vs_ev && vs_age == 2'd3 && !de_n) begin video_hs <= 1'b1; hs_pend <= 1'b0; end
+        else if (hs_pend && !vs_ev && vs_age == 2'd3 && !de_n) begin early_hs <= 1'b1; hs_pend <= 1'b0; end
     end
+    // Transfer the APF word as a unit. The debug overlay stays on
+    // top of the filtered color, and never participates in detection.
+    reg region_hit = 1'b0, region_sprite = 1'b0;
+    reg [23:0] region_color = 24'd0;
+    always @(posedge clk_pix) begin
+        region_hit <= soften && emit && !vs_ev;
+        region_sprite <= s_origin[0];
+        region_color <= midpoint;
+    end
+`ifdef A6_DBG
+    wire [6:0] incoming = {ov_sq, ov_c};
+    wire [6:0] square;
+    assign video_rgb_ov = square[6] ? {square[5:4], 6'd0, square[3:2], 6'd0, square[1:0], 6'd0} : video_rgb;
+`else
+    wire [6:0] incoming = 7'd0;
+`endif
+    mesh_window widen (
+        .clk(clk_pix), .matched(region_hit), .sprite(region_sprite), .midpoint(region_color),
+        .rgb_in(early_rgb), .de_in(early_de), .skip_in(early_skip),
+        .hs_in(early_hs), .vs_in(early_vs), .debug_in(incoming),
+        .rgb(video_rgb), .de(video_de), .skip(video_skip),
+        .hs(video_hs), .vs(video_vs),
+`ifdef A6_DBG
+        .debug(square)
+`else
+        .debug()
+`endif
+    );
+endmodule
+`default_nettype wire
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Cover both middle dots of a confirmed ABAB run and the endpoint
+// where the sprite won. Keep the background endpoint unchanged.
+// Every APF word, including sync, skip and scaler slot, moves together.
+`default_nettype none
+module mesh_window (
+    input wire clk, matched, sprite,
+    input wire [23:0] midpoint,
+    input wire [23:0] rgb_in,
+    input wire de_in, skip_in, vs_in, hs_in,
+    input wire [6:0] debug_in,
+    output wire [23:0] rgb,
+    output wire de, skip, vs, hs,
+    output wire [6:0] debug
+);
+    localparam integer DELAY = 7;
+    wire [34:0] word [0:DELAY];
+    wire [DELAY:0] marked;
+    assign word[0] = {debug_in, vs_in, hs_in, de_in, skip_in, rgb_in};
+    assign marked[0] = 1'b0;
+    // In high resolution there is one skipped clock between dots.
+    // Bypass irregular spacing. A slot, feature word or blank interval
+    // must never be altered.
+    reg [5:0] recent_dot = 0;
+    reg [5:0] recent_skip = 0;
+    wire image = de_in && !(vs_in || hs_in);
+    always @(posedge clk) begin
+        recent_dot <= {recent_dot[4:0], image && !skip_in};
+        recent_skip <= {recent_skip[4:0], image && skip_in};
+    end
+    wire extend = matched && image && !skip_in &&
+                  recent_dot == 6'b101010 && recent_skip == 6'b010101;
+    genvar i;
+    generate for (i = 0; i < DELAY; i = i + 1) begin: saved
+        reg [34:0] data = 0;
+        reg painted = 0;
+        // Each sample takes its earliest confirmed average. Repeating
+        // windows cannot feed a filtered color into another average.
+        wire in_region = i == 2 || i == 4 || (i == 0 && sprite) || (i == 6 && !sprite);
+        wire apply_here = in_region && extend && !marked[i];
+        always @(posedge clk) begin
+            data <= {word[i][34:24], apply_here ? midpoint : word[i][23:0]};
+            painted <= marked[i] || apply_here;
+        end
+        assign word[i+1] = data;
+        assign marked[i+1] = painted;
+    end endgenerate
+    assign {debug, vs, hs, de, skip, rgb} = word[DELAY];
 endmodule
 `default_nettype wire

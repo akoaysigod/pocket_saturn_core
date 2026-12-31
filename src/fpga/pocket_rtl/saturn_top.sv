@@ -150,6 +150,9 @@ module saturn_top #(
 	wire [ 3:0] area_code;
 	wire [ 3:0] disc_area;                 // clk_sys: the disc's area code from the CD source (cd_src_b)
 	wire        disc_area_wr;
+	wire [1:0]  set_blend, set_transparency;
+	wire        set_soft;
+	wire [1:0]  dot_origin;
 	wire        set_fast, set_blur, set_bob, set_dz, set_mtap;
 	wire [ 1:0] set_padmap;
 	wire [64:0] RTC;
@@ -175,7 +178,7 @@ module saturn_top #(
 		.rtc_valid(rtc_valid), .rtc_date_bcd(rtc_date_bcd), .rtc_time_bcd(rtc_time_bcd),
 		.clk_sys(clk_sys), .disc_area(disc_area), .disc_area_wr(disc_area_wr),
 		.cart_type(cart_type), .area_code(area_code), .pal(PAL), .fast(set_fast), .multitap(set_mtap), .blur(set_blur),
-		.bob(set_bob), .padmap(set_padmap), .dz_en(set_dz), .usr_reset(usr_reset), .rtc(RTC), .cart_type_74(cart_type_74)
+		.bob(set_bob), .blend_low(set_blend), .soft_mesh(set_soft), .transparency(set_transparency), .padmap(set_padmap), .dz_en(set_dz), .usr_reset(usr_reset), .rtc(RTC), .cart_type_74(cart_type_74)
 `ifdef A6_DBG
 		, .dbg_layout(set_lay), .dbg_wcoff(set_wcoff), .dbg_flgoff(set_flgoff), .dbg_gap2(set_gap2)
 `endif
@@ -299,11 +302,11 @@ module saturn_top #(
 		.CART_MODE(cart_type), .CART_MEM_A(CART_MEM_A), .CART_MEM_D(CART_MEM_D), .CART_MEM_WE(CART_MEM_WE),
 		.CART_MEM_RD(CART_MEM_RD), .CART_MEM_Q(CART_MEM_Q), .CART_MEM_RDY(CART_MEM_RDY),
 
-		.R(R), .G(G), .B(B), .DCLK(DCLK), .VS_N(VS_N), .HS_N(HS_N), .HBL_N(HBL_N), .VBL_N(VBL_N),
+		.DOT_ORIGIN(dot_origin), .R(R), .G(G), .B(B), .DCLK(DCLK), .VS_N(VS_N), .HS_N(HS_N), .HBL_N(HBL_N), .VBL_N(VBL_N),
 		.FIELD(FIELD), .INTERLACE(INTERLACE), .HRES(HRES), .VRES(VRES), .DCE_R(DCE_R), .DCE_F(),
 
 		.SOUND_L(SOUND_L), .SOUND_R(SOUND_R),
-		.FAST(set_fast), .BLUR_MESH(set_blur),
+		.FAST(set_fast), .BLUR_MESH(set_blur), .TRANSPARENCY(set_transparency),
 		.SCRN_EN(8'hFF), .SND_EN(3'b111), .DBG_PAUSE(1'b0), .DBG_BREAK(1'b0), .DBG_RUN(1'b0), .DBG_EXT(8'h00)
 	);
 
@@ -392,6 +395,7 @@ module saturn_top #(
 	// ============================================================================================== VDP1 frame buffers
 	wire fb_overflow;
 	vdp1fb_ext #(.PS_BWC(1'b1)) ifb (
+		.mesh_fetch(&set_transparency),
 		.clk_sys(clk_sys), .clk_ram(clk_ram), .rst(por_ram),
 		.FB_SEL(VDP1_FB_SEL), .FBD_A(VDP1_FBD_A), .FBD_D(VDP1_FBD_D), .FBD_WE(VDP1_FBD_WE), .FBD_RD(VDP1_FBD_RD),
 		.FBD_Q(VDP1_FBD_Q), .FB_RDY(VDP1_FB_RDY), .FBV_A(VDP1_FBV_A), .FBV_Q(VDP1_FBV_Q), .FBE_WE(VDP1_FBE_WE),
@@ -448,8 +452,8 @@ module saturn_top #(
 
 	// ============================================================================================== video, audio
 	av_video #(.FIELD_INV(0), .LASTF(1)) ivid (
-		.clk_sys(clk_sys), .dclk(DCLK), .r(R), .g(G), .b(B), .hbl_n(HBL_N), .vbl_n(VBL_N), .hs_n(HS_N), .vs_n(VS_N),
-		.field(FIELD), .interlace(INTERLACE), .hres(HRES), .vres(VRES), .pal(PAL), .bob(set_bob),
+		.clk_sys(clk_sys), .dclk(DCLK), .dot_origin(dot_origin), .r(R), .g(G), .b(B), .hbl_n(HBL_N), .vbl_n(VBL_N), .hs_n(HS_N), .vs_n(VS_N),
+		.field(FIELD), .interlace(INTERLACE), .hres(HRES), .vres(VRES), .pal(PAL), .bob(set_bob), .blend_low(set_blend), .soft_mesh(set_soft),
 `ifdef A6_DBG
 		.ovl_on(~set_flgoff), .ovl_flags(dbg_flags), .ovl_disp(dbg_disp), .ovl_set({set_lay, set_wcoff, set_gap2}),
 		.video_rgb_ov(video_rgb), .video_rgb(),

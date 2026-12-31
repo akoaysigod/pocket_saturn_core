@@ -181,6 +181,74 @@
                         "name": "B A Y = A B C, L1 R1 = L R"
                     }
                 ]
+            },
+            {
+                "name": "Low-res smoothing",
+                "id": 8,
+                "type": "list",
+                "enabled": true,
+                "persist": true,
+                "writeonly": true,
+                "address": "0x8000001C",
+                "defaultval": 0,
+                "options": [
+                    {
+                        "value": 0,
+                        "name": "Off"
+                    },
+                    {
+                        "value": 1,
+                        "name": "Interpolate"
+                    },
+                    {
+                        "value": 3,
+                        "name": "Blend pairs"
+                    }
+                ]
+            },
+            {
+                "name": "Transparency",
+                "id": 9,
+                "type": "list",
+                "enabled": true,
+                "persist": true,
+                "writeonly": true,
+                "address": "0x8000002C",
+                "defaultval": 0,
+                "options": [
+                    {
+                        "value": 0,
+                        "name": "Original"
+                    },
+                    {
+                        "value": 1,
+                        "name": "Precise RGB"
+                    },
+                    {
+                        "value": 3,
+                        "name": "Mesh over RGB"
+                    }
+                ]
+            },
+            {
+                "name": "High-res mesh",
+                "id": 10,
+                "type": "list",
+                "enabled": true,
+                "persist": true,
+                "writeonly": true,
+                "address": "0x80000040",
+                "defaultval": 0,
+                "options": [
+                    {
+                        "value": 0,
+                        "name": "Off"
+                    },
+                    {
+                        "value": 1,
+                        "name": "Soften type C"
+                    }
+                ]
             }
         ],
         "messages": []

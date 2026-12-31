@@ -23,6 +23,7 @@ module VDP1 (
 	input              VTIM_N,
 	input      [15: 0] VOUTI,
 	output     [15: 0] VOUTO,
+	output reg         VOUT_HIGH,
 	
 	output reg [18: 1] VRAM_A,
 	output reg [15: 0] VRAM_D,
@@ -63,6 +64,8 @@ module VDP1 (
 	
 	input              FAST,
 	input              BLUR_MESH,
+	input      [ 1:0]  TRANSPARENCY,
+	input              DIRECT_RGB,
 	
 	input      [ 7: 0] DBG_EXT
 	
@@ -1530,6 +1533,19 @@ module VDP1 (
 	Pattern_t    DRAW_PAT;
 	RGB_t        DRAW_GHCOLOR;
 	bit  [15: 0] DRAW_BACK_C;
+	// Capture the choice with the pixel. Do not change the request into
+	// a blend midway through an external framebuffer stall.
+	wire RGB_PRECISE = TRANSPARENCY[0] && DIRECT_RGB && TVMR.TVM == 3'b000 && !CMD.CMDPMOD.MON;
+	wire MESH_READ = RGB_PRECISE && TRANSPARENCY[1] && CMD.CMDPMOD.MESH
+	                 && CMD.CMDPMOD.CCB[1:0] == 2'b00;
+	bit DRAW_PRECISE, DRAW_MESH;
+	bit FRAME_CHANGE, START_DRAW_PEND;
+	bit RGB_FETCHED;
+	// FRAME_CHANGE can switch the physical draw buffer on the same edge
+	// that registers a write. At that boundary use native coverage only.
+	wire RGB_STABLE = RES_N && !FRAME_CHANGE && !START_DRAW_PEND &&
+	                  !FRAME_START && !DRAW_TERMINATE && DIRECT_RGB && TVMR.TVM == 3'b000;
+	wire RGB_REPLY = RGB_FETCHED && RGB_STABLE;
 	bit          FB_DRAW_PEND;
 	bit          FB_READ_PEND;
 	bit          PAT_NEXT;
@@ -1542,6 +1558,8 @@ module VDP1 (
 			FBD_ST <= FBDS_IDLE;
 			FB_DRAW_PEND <= 0;
 			FB_READ_PEND <= 0;
+			DRAW_PRECISE <= 0;
+			DRAW_MESH <= 0;
 			PAT_NEXT <= 0;
 			RAS_DELAY <= '0;
 			FBD_RAS <= 0;
@@ -1570,7 +1588,9 @@ module VDP1 (
 							
 							
 							if (LINE_DRAW_STEP && !IS_PAT_EC) begin
-								if (CMD.CMDPMOD.CCB[0] || CMD.CMDPMOD.MON) begin
+								DRAW_PRECISE <= RGB_PRECISE;
+								DRAW_MESH <= MESH_READ;
+								if (CMD.CMDPMOD.CCB[0] || CMD.CMDPMOD.MON || MESH_READ) begin
 									FB_READ_PEND <= 1;
 									FBD_ST <= FBDS_READ;
 								end else begin
@@ -1669,7 +1689,7 @@ module VDP1 (
 	always_comb begin
 		bit [15: 0] CALC_C;
 		bit         EC;
-		bit         MESH;
+		bit         MESH, MIX;
 		bit         IDRAW;
 		
 		if (!CMD.CMDCTRL.COMM[2]) begin
@@ -1688,11 +1708,20 @@ module VDP1 (
 			TP = 0;
 			EC = 0;
 		end
-		CALC_C = CMD.CMDPMOD.MON ? DRAW_BACK_C : !TVMR.TVM[0] ? ColorCalc(ORIG_C, DRAW_BACK_C, DRAW_GHCOLOR, CMD.CMDPMOD.CCB) : ORIG_C;
+		// Convert replace- or Gouraud-mesh dots only where the stored pixel
+		// is also direct RGB. A palette or a hole with a VDP2 layer behind
+		// it still needs the original checker coverage.
+		MIX = DRAW_MESH && ORIG_C[15] && RGB_REPLY && DRAW_BACK_C[15];
+		CALC_C = CMD.CMDPMOD.MON ? DRAW_BACK_C : !TVMR.TVM[0] ?
+		         ColorCalc(DRAW_PRECISE && RGB_REPLY, ORIG_C, DRAW_BACK_C, DRAW_GHCOLOR,
+		                   {CMD.CMDPMOD.CCB[2], MIX ? 2'b11 : CMD.CMDPMOD.CCB[1:0]}) : ORIG_C;
 			
 		SCLIP = !DRAW_X[11:10]                                    && DRAW_X[9:0] <= SYS_CLIP.X2[9:0] && !DRAW_Y[11:10]                                    && DRAW_Y[9:0] <= SYS_CLIP.Y2[9:0];
 		UCLIP = !DRAW_X[11:10] && DRAW_X[9:0] >= USR_CLIP.X1[9:0] && DRAW_X[9:0] <= USR_CLIP.X2[9:0] && !DRAW_Y[11:10] && DRAW_Y[9:0] >= USR_CLIP.Y1[9:0] && DRAW_Y[9:0] <= USR_CLIP.Y2[9:0];
-		MESH = ~(DRAW_X[0] ^ DRAW_Y[0]) ^ (FRAME_ODD&BLUR_MESH);
+		// Read the destination on skipped dots as well. Opening the write
+		// gate on a skipped dot requires a valid RGB pair in the reply.
+		MESH = (~(DRAW_X[0] ^ DRAW_Y[0]) ^ (FRAME_ODD&BLUR_MESH)) |
+		       (DRAW_MESH && ORIG_C[15] && FB_READ_PEND) | MIX;
 		IDRAW = ~(DIL ^ DRAW_Y[0]);
 		FB_DRAW_D = CALC_C;
 		FB_DRAW_WE = (~TP | CMD.CMDPMOD.SPD) & (~EC | CMD.CMDPMOD.ECD) & SCLIP & ((UCLIP^CMD.CMDPMOD.CMOD) | ~CMD.CMDPMOD.CLIP) & (MESH | ~CMD.CMDPMOD.MESH) & (IDRAW | ~DIE);
@@ -1852,6 +1881,8 @@ module VDP1 (
 `endif
 	bit DCLK;
 	always @(posedge CLK) begin
+		// Sample the framebuffer format with the word sent to VDP2.
+		VOUT_HIGH <= TVMR.TVM == 3'b001;
 		if      (DCE_R) DCLK <= 1;
 		else if (DCE_F) DCLK <= 0;
 		
@@ -1963,6 +1994,7 @@ module VDP1 (
 			FB_D <= '0;
 			FB_WE <= '0;
 			FB_RD <= 0;
+			RGB_FETCHED <= 0;
 			{CMD_READ_PEND,CLT_READ_PEND,GRD_READ_PEND} <= 0;
 			
 			A <= '0;
@@ -2255,6 +2287,10 @@ module VDP1 (
 				GRD_READ_PEND <= 0;
 			end
 			
+			// A completed draw state need not have issued a memory request
+			// (clipping, burst access). Only trust a read accepted below,
+			// and discard it across intervening CPU writes or layout changes.
+			if (!RGB_STABLE || FBD_ST == FBDS_IDLE || CPU_FB_WPEND) RGB_FETCHED <= 0;
 			case (FB_ST)
 				FS_IDLE: begin
 					if (CPU_FB_WPEND && !FB_WE) begin
@@ -2278,6 +2314,7 @@ module VDP1 (
 `else
 					else if (((FB_READ_PEND && !FB_RD) || (FB_DRAW_PEND && !FB_WE)) && FB_DRAW_WE && !(FBRAM_SEL && BURST)) begin
 `endif
+						if (FB_READ_PEND) RGB_FETCHED <= RGB_STABLE;
 						FB_Y = !DIE ? DRAW_Y[8:0] : DRAW_Y[9:1];
 `ifdef CUT_VDP1_ROT
 						casex ({1'b0,TVMR.TVM[0]})	//U1: TVM1 treated as 0 (no 8-bit rotation layout)
@@ -2515,9 +2552,7 @@ module VDP1 (
 	bit        VBOUT;
 	always @(posedge CLK or negedge RST_N) begin
 		bit        VTIM_N_OLD;
-		bit        FRAME_CHANGE;
 		bit        MANUAL_ERASECHANGE_PEND;
-		bit        START_DRAW_PEND;
 `ifndef CUT_VDP1_ROT
 		bit        VBERASE_PEND;
 `endif

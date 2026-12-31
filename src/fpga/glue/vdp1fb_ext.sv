@@ -99,6 +99,7 @@ module vdp1fb_ext #(
 	input  logic [15:0] FBD_D,
 	input  logic  [1:0] FBD_WE,
 	input  logic        FBD_RD,
+	input  logic        mesh_fetch,     // clk_sys, enable read-ahead for Mesh over RGB
 	output logic [15:0] FBD_Q,
 	output logic        FB_RDY,
 	input  logic [17:1] FBV_A,
@@ -219,11 +220,106 @@ module vdp1fb_ext #(
 	logic [15:0] r_data  [2];
 	logic [TW-1:0] r_tag [2];
 	logic  [4:0] r_word  [2];
+
 `ifdef FB0_PSRAM
 	localparam bit FB0_PS = 1'b1;   // (A5 option b) both queues are PSRAM queues
 `else
 	localparam bit FB0_PS = 1'b0;
 `endif
+
+	// Mesh reads often consume successive pixels. Keep one short PSRAM
+	// burst from the draw buffer. Writes and display fills bypass it.
+	// A draw read holds FB_RDY low until the entire burst has arrived.
+	// Advance only on returned draw beats. Display data has tag[TW-1].
+	localparam int AH = 2;
+	localparam int NWORD = 1 << AH;
+	logic [17:6] ahead_line;
+	logic [NWORD-1:0] ahead_valid;
+	logic [AH-1:0] ahead_read, ahead_target;
+	logic [15:0] ahead_q;
+	(* ramstyle = "MLAB, no_rw_check" *) logic [15:0] ahead_words [NWORD];
+	wire [AH-1:0] ahead_off = c_fbd_a[AH:1];
+	wire draw0 = r_valid[0] && !r_tag[0][TW-1];
+	wire draw1 = r_valid[1] && !r_tag[1][TW-1];
+	wire ahead_rsp = draw0 || draw1;
+	wire ahead_last = (draw0 && r_last[0]) || (draw1 && r_last[1]);
+	wire [15:0] ahead_data = draw1 ? r_data[1] : r_data[0];
+
+	logic ahead_enable;
+	always_ff @(posedge clk_ram) ahead_enable <= mesh_fetch;
+	// Erases always address the display buffer. Flush on a swap, even
+	// during a fill, and on a layout change or soft reset. A delayed
+	// response only writes payload data, never sets a valid bit.
+`ifdef A6_DBG
+	logic [1:0] ahead_layout;
+	always_ff @(posedge clk_ram) ahead_layout <= d_lay;
+	wire ahead_debug = dbg_crst || (d_lay != ahead_layout);
+`else
+	wire ahead_debug = 1'b0;
+`endif
+	wire ahead_flush = q_rst || ahead_debug || (c_sel != sel_old) || !ahead_enable;
+	wire ahead_try = FB0_PS && PS_BWC && d_rd && !d_we && !rd_pend && !ahead_flush;
+	// Predict direction from the last horizontal single-word stride. The
+	// prediction only selects a legal PSRAM command, never a hit. Record
+	// strides on all eligible reads, including hits. Keep the read in its
+	// own 32-word group even at the first or last word.
+	logic [17:1] ahead_prev;
+	logic ahead_have, ahead_reverse;
+	logic [1:0] ahead_history;
+	logic [4:0] ahead_base, ahead_new;
+	wire ahead_row = ahead_prev[17:10] == c_fbd_a[17:10];
+	wire ahead_forward_step = {1'b0,c_fbd_a[9:1]} == {1'b0,ahead_prev[9:1]} + 1'b1;
+	wire ahead_reverse_step = {1'b0,ahead_prev[9:1]} == {1'b0,c_fbd_a[9:1]} + 1'b1;
+	wire ahead_step = ahead_have && ahead_row && (ahead_forward_step || ahead_reverse_step);
+	always_ff @(posedge clk_ram) begin
+		if (ahead_flush) begin
+			ahead_have <= 1'b0;
+			ahead_reverse <= 1'b0;
+			ahead_history <= '0;
+		end else if (ahead_try) begin
+			ahead_have <= 1'b1;
+			ahead_prev <= c_fbd_a;
+			if (ahead_step) ahead_reverse <= ahead_reverse_step;
+			ahead_history <= {ahead_history[0], ahead_step};
+		end
+		if (ahead_reverse)
+			ahead_new <= FBD_A[5:1] < 5'(NWORD-1) ? 5'd0 : FBD_A[5:1] - 5'(NWORD-1);
+		else
+			ahead_new <= FBD_A[5:1] > 5'(32-NWORD) ? 5'(32-NWORD) : FBD_A[5:1];
+	end
+	wire ahead_burst = ahead_try && (|ahead_history);
+	wire [4:0] ahead_delta = c_fbd_a[5:1] - ahead_base;
+	wire ahead_match = ahead_line == c_fbd_a[17:6] && ahead_delta < 5'(NWORD);
+	wire ahead_hit = ahead_try && ahead_match && ahead_valid[ahead_off];
+
+	// Read in parallel with request capture. A second request cannot
+	// retire while the first read is pending. Store each word by its low
+	// address bits, including bursts that wrap the small register array.
+	always_ff @(posedge clk_ram) begin
+		ahead_q <= ahead_words[FBD_A[AH:1]];
+		if (ahead_rsp) ahead_words[ahead_read] <= ahead_data;
+	end
+
+	always_ff @(posedge clk_ram) begin
+		if (ahead_flush)
+			ahead_valid <= '0;
+		else if (d_rd && !ahead_hit) begin
+			// Reserve the line on issue. No consumer can hit until
+			// rd_pend drops at the last beat.
+			ahead_valid <= {NWORD{ahead_burst}};
+			ahead_line <= c_fbd_a[17:6];
+			ahead_base <= ahead_new;
+		end else if (d_we && ahead_match)
+			// Also discard the full cached word on a single-byte write.
+			ahead_valid[ahead_off] <= 1'b0;
+
+		// Capture the wanted beat with the request. A later setting
+		// change must not redirect a pending read.
+		if (d_rd) ahead_target <= ahead_burst ? ahead_off : '0;
+		if (q_rst || d_rd) ahead_read <= ahead_burst ? ahead_new[AH-1:0] : '0;
+		else if (ahead_rsp) ahead_read <= ahead_read + 1'b1;
+	end
+
 `ifdef A6_DBG
 	// (A6) no merge for the draw buffer's queue: only draw / CPU accesses go there (erase writes and line-buffer reads
 	// go to the display buffer's queue), so with the option every draw / CPU write becomes a command of its own
@@ -269,6 +365,11 @@ module vdp1fb_ext #(
 `else
 				q_valid[m] = 1'b1; q_we[m] = d_we; q_addr[m] = c_fbd_a; q_data[m] = FBD_D; q_be[m] = c_fbd_we;
 `endif
+				if (ahead_hit) q_valid[m] = 1'b0;
+				if (ahead_burst) begin
+					q_addr[m][4:0] = ahead_new;
+					q_len[m] = 5'(NWORD-1);
+				end
 			end else if (e_we && !mdraw == m) begin
 `ifdef FRESH_FBQ_RDATA
 				q_valid[m] = 1'b1; q_we[m] = 1'b1; q_addr[m] = c_fbv_a; q_be[m] = 2'b11;
@@ -292,7 +393,10 @@ module vdp1fb_ext #(
 			rd_pend <= 1'b0; sel_old <= c_sel; rr <= 1'b0;
 			for (int h = 0; h < 2; h++) begin hl_valid[h] <= 1'b0; fl_on[h] <= 1'b0; gen[h] <= '0; end
 		end else begin
-			if (d_rd) rd_pend <= 1'b1;
+			if (d_rd) begin
+				rd_pend <= !ahead_hit;
+				if (ahead_hit) FBD_Q <= ahead_q;
+			end
 			sel_old <= c_sel;
 			if (pf_push) begin
 				fl_blk[pf_sel] <= fl_blk[pf_sel] + 4'd1;
@@ -312,8 +416,9 @@ module vdp1fb_ext #(
 			// read data back: the draw / CPU word, or line-buffer words of a current fill
 			for (int m = 0; m < 2; m++) if (r_valid[m]) begin
 				r_word[m] <= r_last[m] ? 5'd0 : r_word[m] + 5'd1;
-				if (!r_tag[m][TW-1]) begin FBD_Q <= r_data[m]; rd_pend <= 1'b0; end
 			end
+			if (ahead_rsp && ahead_read == ahead_target) FBD_Q <= ahead_data;
+			if (ahead_last) rd_pend <= 1'b0;
 		end
 	end
 	// (A2) also low while a read request sits in the capture register (it is pending from the next clk_ram on); the
@@ -326,7 +431,7 @@ module vdp1fb_ext #(
 	// counters through the full compare and the FB_RDY terms into the VDP1 (the worst path of the fitted build,
 	// clk_ram -> clk_sys) now starts at a register.
 	wire  d_rd_n    = FBD_RD && !c_fbd_rd;
-	wire  rsp_rd    = (r_valid[0] && !r_tag[0][TW-1]) || (r_valid[1] && !r_tag[1][TW-1]);
+	wire  rsp_rd    = ahead_hit || ahead_last;
 	wire  rd_pend_n = !q_rst && !rsp_rd && (d_rd || rd_pend);
 	always_ff @(posedge clk_ram) for (int m = 0; m < 2; m++) rdy_r[m] <= !rd_pend_n && !d_rd_n && !q_full_n[m];
 	assign FB_RDY = FB_SEL ? rdy_r[0] : rdy_r[1];

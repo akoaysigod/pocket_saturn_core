@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+module color;
+    /*functions*/
+    bit CLK;
+    logic DIRECT_RGB;
+    typedef struct packed { SPCTL_t SPCTL; } SpReg;
+    SpReg REGS;
+    /*gate*/
+
+    // Deliberately use ordinary integers and a full-precision sum.
+    function automatic bit [15:0] expected(
+        input bit precise, input bit [15:0] fg,bg, input bit [14:0] gour,
+        input bit [2:0] mode);
+        int x,y,s;
+        bit [15:0] out;
+        case (mode[1:0])
+          1: out[15]=bg[15];
+          3: out[15]=bg[15]|fg[15];
+          default: out[15]=fg[15];
+        endcase
+        for(int i=0;i<3;i++) begin
+            x=int'(fg[i*5+:5]);
+            y=int'(bg[i*5+:5]);
+            if(mode[2])begin
+                x=x+int'(gour[5*i+:5])-16;
+                if(x<0)x=0;
+                if(x>31)x=31;
+            end
+            case(mode[1:0])
+              0: s=x;
+              1: s=(bg[15]&&!mode[2])?y/2:y;
+              2: s=x/2;
+              3: s=!bg[15]?x:((precise&&fg[15])?(x+y)/2:(x/2+y/2));
+            endcase
+            out[i*5+:5]=s[4:0];
+        end
+        return out;
+    endfunction
+    int changes=0, n=0, enabled=0, checks=0;
+    bit [15:0] fg,bg,got,vanilla;
+    bit [14:0] gour;
+    SpriteDotData_t dot_out;
+    initial begin
+        for(int i=0;i<2097152;i++)begin
+            // All 32^3 combinations on each channel for every mode, MSB pair
+            // and setting, with different odd permutations on each channel.
+            fg={i[15],i[4:0]^5'd6,i[4:0]^5'd13,i[4:0]};
+            bg={i[16],i[9:5]^5'd9,~i[9:5],i[9:5]};
+            gour={~i[14:10],i[14:10]^5'd7,i[14:10]};
+            got=ColorCalc(i[20],fg,bg,gour,i[19:17]);
+            vanilla=expected(0,fg,bg,gour,i[19:17]);
+            if(got!==expected(i[20],fg,bg,gour,i[19:17]))
+                $fatal(1,"color %d",i);
+            if(got!=vanilla) begin
+                if(!i[20]||!i[15]||!i[16]||i[18:17]!=3)$fatal(1,"scope");
+                changes++;
+            end
+            n++;
+        end
+        if(!changes)$fatal(1,"no changes");
+        $display("PASS VDP1 RGB sums, modes and flags %d samples %d differences",n,changes);
+        for(int r=0;r<65536;r++)begin
+            REGS.SPCTL=r[15:0]; #1; CLK=1; #1;
+            if(DIRECT_RGB!==(r[5]&&!r[4]&&!r[3]))$fatal(1,"SPCTL %h",r);
+            if(DIRECT_RGB)begin
+                enabled++;
+                for(int t=0;t<4;t++)begin
+                    fg=t[0]?(r[15:0]|16'h8000):16'h8000;
+                    dot_out=SpriteData(REGS.SPCTL,fg,t[1]);
+                    if(dot_out.P||dot_out.TP||dot_out.WN||dot_out.SD||
+                       dot_out.DC!={fg[14:10],3'b0,fg[9:5],3'b0,fg[4:0],3'b0})
+                        $fatal(1,"sprite %h",r);
+                    checks++;
+                end
+            end
+            CLK=0; #1;
+        end
+        if(enabled!=8192||checks!=32768)$fatal(1,"decode");
+        $display("PASS VDP2 mode gate 65536 combinations, %d direct RGB sprite checks",checks);
+        $finish;
+    end
+endmodule

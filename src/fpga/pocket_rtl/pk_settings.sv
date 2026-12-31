@@ -15,6 +15,9 @@
 //   0x80000010  W  Blurred VDP1 mesh (MiSTer OV)        0 Off, 1 On                              (reset 0)
 //   0x80000014  W  Deinterlacing (MiSTer O[29])         0 Weave (APF), 1 Bob                     (reset 0)
 //   0x80000018  W  Pad mapping (pk_pad presets)         0..3                                     (reset 0)
+//   0x80000040  W  High-res mesh                       0 Off, 1 Soften type C (display only, reset 0)
+//   0x8000002C  W  Transparency                        0 Original, 1 Precise RGB, 3 Mesh over RGB  (reset 0)
+//   0x8000001C  W  Low-res smoothing                   0 Off, 1 Interpolate, 3 Blend pairs        (reset 0)
 //   not in interact.json, for an instance JSON's "memory_writes" (per game; MiSTer's main program takes these from
 //   the disc header and its database, which the Pocket does not have; the area code is also read from the disc, below):
 //   0x80000020  W  area code for Region = Auto          SMPC area code 4 bits                    (reset 0 = none:
@@ -65,6 +68,9 @@ module pk_settings (
 	output reg         multitap = 1'b0,    // clk_sys: (A8_TRIM) Multitap: a 6-Player Adaptor on port 2 (players 2-4)
 	output reg         blur = 1'b0,        // clk_sys: BLUR_MESH
 	output reg         bob = 1'b0,         // clk_sys: av_video BOB
+	output reg         soft_mesh = 1'b0,    // clk_sys: av_video checker softening at 640/704
+	output reg  [ 1:0] transparency = 2'd0, // clk_sys: captured at VDP1 pixel launch
+	output reg  [ 1:0] blend_low = 2'd0,   // clk_sys: av_video low-resolution filter
 	output reg  [ 1:0] padmap = 2'd0,      // clk_sys: pk_pad preset
 	output reg         dz_en = 1'b0,       // clk_sys: Dezaemon 2 patch
 	output wire        usr_reset,          // clk_sys: reset request
@@ -81,7 +87,8 @@ module pk_settings (
 	reg  [2:0] r_cart = 3'd0, r_region = 3'd7, r_acart = 3'd0;
 	reg  [3:0] r_aarea = 4'h0;             // (0: not written, the disc's area)
 	reg        r_fast = 1'b0, r_blur = 1'b0, r_bob = 1'b0, r_dz = 1'b0;
-	reg  [1:0] r_pad = 2'd0;
+	reg  [1:0] r_pad = 2'd0, r_blend = 2'd0, r_alpha = 2'd0;
+	reg        r_soft = 1'b0;
 	reg [16:0] r_rst = 17'd0;              // [16]: reset pulse running
 `ifdef A6_DBG
 	reg  [1:0] r_lay = 2'd0;               // (A6)
@@ -103,9 +110,12 @@ module pk_settings (
 			6'h04: r_blur <= v[0];
 			6'h05: r_bob <= v[0];
 			6'h06: r_pad <= v[1:0];
+			6'h07: r_blend <= v[1:0] | bridge_wr_data[9:8] | bridge_wr_data[17:16];
 			6'h08: r_aarea <= v[3:0];
 			6'h09: r_acart <= v[2:0];
 			6'h0A: r_dz <= v[0];
+			6'h10: r_soft <= v[0] | bridge_wr_data[8] | bridge_wr_data[16];
+			6'h0B: r_alpha <= v[1:0] | bridge_wr_data[9:8] | bridge_wr_data[17:16];
 `ifdef A6_DBG
 `ifndef A8_TRIM
 			6'h0C: r_lay <= v[1:0];
@@ -139,14 +149,18 @@ module pk_settings (
 	assign rtc = {rtc_tgl_s[1], 16'h0000, rtc_d};
 
 	// ---------------------------------------------------------------- clk_sys: 2-flop synchronisers, derived values
+	// Five high bits carry transparency, smoothing and high-res mesh through the existing two-stage synchronizer.
 	// {rst [19], region [18:16], cart [15:13], fast [12], blur [11], bob [10], pad [9:8], auto area [7:4],
 	//  auto cart [3:1], dz [0]}
 `ifdef A6_DBG
 	// (A6) {layout [24:23], wcoff [22], flgoff [21], gap2 [20], then the bits above at [19:0]}
-	localparam [24:0] S_INIT = {2'd0, 1'b0, FLG_OFF0, 1'b0, 1'b0, 3'd7, 3'd0, 1'b0, 1'b0, 1'b0, 2'd0, 4'h0, 3'd0, 1'b0};   // (A7: FLG_OFF0)
-	reg [24:0] s0 = S_INIT, s1 = S_INIT;
+	localparam [29:0] S_INIT = {1'b0, 2'd0, 2'd0, 2'd0, 1'b0, FLG_OFF0, 1'b0, 1'b0, 3'd7, 3'd0, 1'b0, 1'b0, 1'b0, 2'd0, 4'h0, 3'd0, 1'b0};   // (A7: FLG_OFF0)
+	// Keep the asynchronous levels in two flip-flops per bit. A wide bank can otherwise
+	// become altshift_taps RAM, losing the stage boundary named by core_constraints.sdc.
+	(* preserve *)
+	reg [29:0] s0 = S_INIT, s1 = S_INIT;
 	always @(posedge clk_sys) begin
-		s0 <= {r_lay, r_wcoff, r_flgoff, r_gap2, r_rst[16], r_region, r_cart, r_fast, r_blur, r_bob, r_pad, r_aarea, r_acart, r_dz};
+		s0 <= {r_soft, r_alpha, r_blend, r_lay, r_wcoff, r_flgoff, r_gap2, r_rst[16], r_region, r_cart, r_fast, r_blur, r_bob, r_pad, r_aarea, r_acart, r_dz};
 		s1 <= s0;
 	end
 `ifdef A8_TRIM
@@ -161,10 +175,13 @@ module pk_settings (
 	assign dbg_gap2   = s1[20];
 `endif
 `else
-	localparam [19:0] S_INIT = {1'b0, 3'd7, 3'd0, 1'b0, 1'b0, 1'b0, 2'd0, 4'h0, 3'd0, 1'b0};
-	reg [19:0] s0 = S_INIT, s1 = S_INIT;
+	localparam [24:0] S_INIT = {1'b0, 2'd0, 2'd0, 1'b0, 3'd7, 3'd0, 1'b0, 1'b0, 1'b0, 2'd0, 4'h0, 3'd0, 1'b0};
+	// Keep the asynchronous levels in two flip-flops per bit. A wide bank can otherwise
+	// become altshift_taps RAM, losing the stage boundary named by core_constraints.sdc.
+	(* preserve *)
+	reg [24:0] s0 = S_INIT, s1 = S_INIT;
 	always @(posedge clk_sys) begin
-		s0 <= {r_rst[16], r_region, r_cart, r_fast, r_blur, r_bob, r_pad, r_aarea, r_acart, r_dz};
+		s0 <= {r_soft, r_alpha, r_blend, r_rst[16], r_region, r_cart, r_fast, r_blur, r_bob, r_pad, r_aarea, r_acart, r_dz};
 		s1 <= s0;
 	end
 `endif
@@ -192,6 +209,9 @@ module pk_settings (
 		fast   <= s1[12];
 		multitap <= 1'b0;
 `endif
+		soft_mesh <= s1[$high(s1)];
+		transparency <= s1[($high(s1)-1) -: 2];
+		blend_low <= s1[($high(s1)-3) -: 2];
 		blur   <= s1[11];
 		bob    <= s1[10];
 		padmap <= s1[9:8];

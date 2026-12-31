@@ -362,12 +362,12 @@ package VDP1_PKG;
 		return CR;
 	endfunction
 	
-	function bit [15:0] ColorCalc(input bit [15:0] ORIG, input bit [15:0] BACK, input bit [14:0] CG, input bit [2:0] CCB);
+	function bit [15:0] ColorCalc(input bit PRECISE, input bit [15:0] ORIG, input bit [15:0] BACK, input bit [14:0] CG, input bit [2:0] CCB);
 		RGB_t      GOUR;
 		RGB_t      ORIG_HALF,ORIG_ONE;
 		RGB_t      BACK_HALF,BACK_ONE;
 		RGB_t      A,B,S;
-		bit        MSB;
+		bit        MSB, CARRY_EN;
 		
 		GOUR = GouraudAdd(ORIG[14:0],CG);
 		
@@ -384,7 +384,12 @@ package VDP1_PKG;
 			2'b10: begin A = ORIG_HALF;                       B = '0;                              MSB =            ORIG[15]; end
 			2'b11: begin A = BACK[15] ? ORIG_HALF : ORIG_ONE; B = BACK[15] ? BACK_HALF : '0;       MSB = BACK[15] | ORIG[15]; end
 		endcase
-		S = ColorAdd(A,B);
+		// Only add the carry lost by halving two odd RGB channels.
+		// Apply it after Gouraud saturation. Other modes retain the old sum.
+		CARRY_EN = PRECISE && ORIG[15] && BACK[15] && CCB[1:0] == 2'b11;
+		S.R = A.R + B.R + {4'd0,CARRY_EN && ORIG_ONE.R[0] && BACK[0]};
+		S.G = A.G + B.G + {4'd0,CARRY_EN && ORIG_ONE.G[0] && BACK[5]};
+		S.B = A.B + B.B + {4'd0,CARRY_EN && ORIG_ONE.B[0] && BACK[10]};
 		
 		return {MSB,S};
 	endfunction

@@ -26,6 +26,9 @@ module VDP2 (
 	output            HTIM_N,
 	output            VTIM_N,
 	input      [15:0] FBDI,
+	input             FB_HIGH,
+	output reg        DIRECT_RGB,
+	output reg [ 1:0] DOT_ORIGIN,
 	output     [15:0] FBDO,
 	
 	input             PAL,
@@ -154,6 +157,11 @@ module VDP2 (
 	parameter VBL_START_256     = 10'h100;
 	
 	VDP2Regs_t REGS;
+	// The enhanced VDP1 operations need a direct-color sprite mode.
+	// A set framebuffer MSB can be a palette or window flag otherwise.
+	always @(posedge CLK) begin
+		DIRECT_RGB <= REGS.SPCTL.SPCLMD && !REGS.SPCTL.SPTYPE[3] && !REGS.SPCTL.SPWINEN;
+	end
 	
 	
 	bit [18:1] VRAM_WA;
@@ -3681,14 +3689,18 @@ module VDP2 (
 								 
 	//Sprite data
 	SpriteDotData_t SDOT;
+	bit ORIGIN_MODE;
 	always @(posedge CLK or negedge RST_N) begin
 		if (!RST_N) begin
+			ORIGIN_MODE <= 1'b0;
 			// synopsys translate_off
 			SDOT <= SDD_NULL;
 			// synopsys translate_on
 		end
 		else if (DOT_CE_R || (DOT_CE_F & HRES[1])) begin
 			SDOT <= SpriteData(REGS.SPCTL, FBDI, REGS.SDCTL.TPSDSL);
+			ORIGIN_MODE <= FB_HIGH && HRES[2:1] == 2'b01 && REGS.SPCTL.SPTYPE == 4'hC
+			               && !REGS.SPCTL.SPCLMD && !REGS.SPCTL.SPWINEN;
 		end
 	end
 	
@@ -3717,6 +3729,10 @@ module VDP2 (
 	wire CCW_EN    =   WinTest(TW0_HIT ^ REGS.WCTLD.CCW0A,TW1_HIT ^ REGS.WCTLD.CCW1A,SDOT.WN ^ REGS.WCTLD.CCSWA,REGS.WCTLD.CCW0E,REGS.WCTLD.CCW1E,REGS.WCTLD.CCSWE & REGS.SPCTL.SPWINEN,REGS.WCTLD.CCLOG);
 `endif
 							 
+	// Keep the top layer alongside the colors. Bit 1 qualifies high-resolution
+	// type C, bit 0 records a sprite win. Discard taps on a blank or forced
+	// backdrop. These flags only reach the display filter.
+	bit [1:0] ORIGIN_SORT, ORIGIN_FST, ORIGIN_CALC;
 	ScreenDot_t DOT_FST, DOT_SEC, DOT_THD, DOT_FTH;
 	always @(posedge CLK or negedge RST_N) begin
 		bit         SON, R0ON, N0ON, N1ON, N2ON, N3ON;
@@ -3746,6 +3762,7 @@ module VDP2 (
 		bit         P0, P1, P2;            // (A2) layer i takes the first / second / third place
 		
 		if (!RST_N) begin
+			ORIGIN_SORT <= 2'b00;
 			// synopsys translate_off
 			DOT_FST <= SD_NULL;
 			DOT_SEC <= SD_NULL;
@@ -3917,6 +3934,7 @@ module VDP2 (
 			
 			RF = SDA[FI]; RS = SDA[SI]; RT = SDA[TI];
 			DOT_FST <= RF;
+			ORIGIN_SORT <= {ORIGIN_MODE, FI == 4'd1};
 `ifdef CUT_VDP2_GRAD
 			if (FLC) begin	//CUT_VDP2_GRAD: no gradation selections (FBOK / SBOK)
 `else
@@ -3966,6 +3984,7 @@ module VDP2 (
 		DotColor_t CSEC_ECC;
 		
 		if (!RST_N) begin
+			ORIGIN_FST <= 2'b00;
 			// synopsys translate_off
 			DC_FST_LATCH <= DC_NULL;
 			DC_SEC_LATCH <= DC_NULL;
@@ -4006,6 +4025,7 @@ module VDP2 (
 			CSEC_ECC = ExtColorCalc(CSEC_DC, DOT_SEC.CCEN, CTHD_DC, DOT_THD.P, DOT_THD.CCEN, CFTH_DC, DOT_FST.LCEN, DOT_SEC.BOKEN, REGS.RAMCTL.CRMD, REGS.CCCTL.EXCCEN & ~REGS.CCCTL.BOKEN);
 `endif
 			if (!HRES[1] && DOT_CE_R) begin
+				ORIGIN_FST <= ORIGIN_SORT;
 				CFST <= !DOT_FST.P ? DOT_FST.DC : DC_FST_LATCH;
 				CSEC <= CSEC_ECC;
 				CCRT <= !REGS.CCCTL.CCRTMD ? DOT_FST.CCRT : DOT_SEC.CCRT;
@@ -4022,6 +4042,7 @@ module VDP2 (
 `endif
 			end
 			else if (HRES[1] && (DOT_CE_R || DOT_CE_F)) begin
+				ORIGIN_FST <= ORIGIN_SORT;
 				CFST <= !DOT_FST.P ? DOT_FST.DC : DC_FST_LATCH;
 				CSEC <= !DOT_SEC.P ? DOT_SEC.DC : DC;
 				CCRT <= !REGS.CCCTL.CCRTMD ? DOT_FST.CCRT : DOT_SEC.CCRT;
@@ -4035,6 +4056,7 @@ module VDP2 (
 				HB_INT2 <= HB_INT;
 			end
 			if (HB_INT2 && DOT_CE_F) begin
+				ORIGIN_FST <= 2'b00;
 				CFST <= DC_NULL;
 				CSEC <= DC_NULL;
 				CCENFST <= 0;
@@ -4060,9 +4082,13 @@ module VDP2 (
 			// synopsys translate_off
 			DCOL <= DC_NULL;
 			// synopsys translate_on
+			ORIGIN_CALC <= 2'b00;
+			DOT_ORIGIN <= 2'b00;
 		end else begin
+			ORIGIN_CALC <= ORIGIN_FST;
 			C <= ColorCalc(CFST, CSEC, CCRT, CCENFST, REGS.CCCTL.CCMD);
 			if (DOT_CE_R || DOT_CE_F) begin
+				DOT_ORIGIN <= ORIGIN_CALC;
 				DCOL.B <= Shadow(ColorOffset(C.B, REGS.COAB.COBL, REGS.COBB.COBL, COEN, COSL), SDEN); 
 				DCOL.G <= Shadow(ColorOffset(C.G, REGS.COAG.COGR, REGS.COBG.COGR, COEN, COSL), SDEN); 
 				DCOL.R <= Shadow(ColorOffset(C.R, REGS.COAR.CORD, REGS.COBR.CORD, COEN, COSL), SDEN); 
@@ -4074,8 +4100,10 @@ module VDP2 (
 			
 			if (!DISP) begin
 				DCOL <= BACK_DC;
+				DOT_ORIGIN <= 2'b00;
 			end else if (HB_INT3 && DOT_CE_F) begin
 				DCOL <= DC_NULL;
+				DOT_ORIGIN <= 2'b00;
 			end
 		end
 	end
