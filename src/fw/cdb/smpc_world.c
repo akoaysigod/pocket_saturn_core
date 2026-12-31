@@ -38,9 +38,14 @@ static uint32_t com_e[NCOM]; static uint8_t com_n, com_cnt;
 // next write in real time): the last NCV writes (edge from which visible, value), oldest first; com_v0 before them
 enum { NCV = 4 };
 static uint32_t cv_e[NCV]; static uint8_t cv_v[NCV], cv_n, com_v0;
+static inline void com_pop(void)
+{
+	for (int i = 1; i < NCOM; i++) com_e[i - 1] = com_e[i];
+	com_n--;
+}
 static void com_add(uint32_t ce, uint8_t v)
 {
-	if (com_n == NCOM) { for (int i = 1; i < NCOM; i++) com_e[i - 1] = com_e[i]; com_n--; }
+	if (com_n == NCOM) com_pop();
 	com_e[com_n++] = ce;
 	if (cv_n == NCV) { com_v0 = cv_v[0]; for (int i = 1; i < NCV; i++) { cv_e[i - 1] = cv_e[i]; cv_v[i - 1] = cv_v[i]; } cv_n--; }
 	cv_e[cv_n] = ce; cv_v[cv_n] = v; cv_n++;
@@ -294,7 +299,7 @@ uint32_t w_vbl_next(uint32_t after)
 int w_comreg(uint32_t t)
 {
 	int any = 0;
-	while (com_n && !wt_lt(t, com_e[0])) { com_e[0] = com_e[1]; com_n--; any = 1; }
+	while (com_n && !wt_lt(t, com_e[0])) { com_pop(); any = 1; }
 	return any;
 }
 // a write is known once it is seen (its edge - 1 <= now): visible from com_e[0], at most now + 1
